@@ -486,12 +486,20 @@ def render(doc: dict, comments_max: int = 80) -> str:
 
 
 async def _llm(system: str, user: Any, uncensored: bool, max_tokens: int = 6000, profile: str | None = None) -> tuple[str, str]:
+    """Yazı üretimi: düşünme kapalı (bütçe cevaba gitsin). Boş cevapta başka modelle bir kez daha dener."""
     model = "evren-refuseless" if uncensored else "evren-router"
     headers = {"X-Router-Profile": profile} if profile and not uncensored else {}
-    data, h = await post_json("/chat/completions", {
-        "model": model, "max_tokens": max_tokens,
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}, headers=headers)
-    return message_text(data), h.get("x-router-model") or data.get("model", model)
+    msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    data, h = await post_json("/chat/completions", {"model": model, "max_tokens": max_tokens, "thinking": False,
+                                                    "messages": msgs}, headers=headers)
+    text, used = message_text(data).strip(), h.get("x-router-model") or data.get("model", model)
+    if not text:
+        alt = "deepseek-v4.1-flash" if used != "deepseek-v4.1-flash" else "qwen3.8-flash-next"
+        data, _ = await post_json("/chat/completions", {"model": alt, "max_tokens": max_tokens + 4000, "messages": msgs})
+        text, used = message_text(data).strip(), alt
+    if not text:
+        raise EvrenError("model boş cevap döndü, tekrar deneyin")
+    return text, used
 
 
 async def visual_notes(url: str, doc: dict, n: int, media: str | None) -> str:
@@ -624,6 +632,8 @@ def register_tube(m: FastMCP) -> None:
                 f"Üslup: {STYLES.get(style, style)} Madde işareti, emoji, başlık, markdown kullanma; düz konuşma metni yaz. Türkçe.")
         script, used = await _llm(sys_, render(doc, 30), style == "roast", 3000)
         script = re.sub(r"[*#_`>\[\]]", "", script).strip()
+        if not script:
+            raise EvrenError("anlatım metni üretilemedi")
         r = await api().post("/audio/speech", json={"model": "voxcpm2", "input": script, "voice": voice, "response_format": "mp3"})
         if r.status_code >= 400:
             raise EvrenError(f"tts HTTP {r.status_code}: {r.text[:300]}")
