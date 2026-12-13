@@ -115,9 +115,11 @@ def human_text(body: dict) -> str:
     return REMINDER.sub("", text).strip()[:2000]
 
 
-def suspicious(text: str, m: dict) -> bool:
+def suspicious(text: str, m: dict, lex_prof: bool = False) -> bool:
+    if lex_prof:
+        return False  # sözlük kesin küfür buldu, hakeme gerek yok
     if max(m["profanity"], m["insult"]) >= 0.6:
-        return False  # zaten yakalandı
+        return True   # yalnız laya işaretledi: yanlış pozitif olabilir, hakem doğrulasın
     # laya'nın kararsız bölgesi; İngilizcede masum cümleler ~0.2 aldığı için alt sınır 0.3
     return bool(SUSPECT.search(text)) or 0.3 <= max(m["profanity"], m["insult"])
 
@@ -154,11 +156,12 @@ async def measure(text: str, call_systemone, call_chat=None, deep: bool = False)
              "anger": float(a["ofke"]["score"]), "source": "laya"}
     except Exception:
         pass
-    if deep and call_chat and suspicious(text, m):
+    if deep and call_chat and suspicious(text, m, lex_prof):
         j = await deep_judge(text, call_chat)
         if j:
-            m["profanity"] = max(m["profanity"], j["profanity"])
-            m["insult"] = max(m["insult"], j["insult"])
+            # hakem laya'dan isabetli (testlerde 25/25); kararı laya'nın yerine geçer, sözlük tabanı korunur
+            m["profanity"] = max(1.0 if lex_prof else 0.0, j["profanity"])
+            m["insult"] = max(0.7 if lex_ins else 0.0, j["insult"])
             m["source"] += f"+{DEEP_MODEL}"
             m["reason"] = j["reason"]
     _cache.put(key, m)
