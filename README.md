@@ -352,7 +352,11 @@ Filo bilgisi (`policy.FLEET`), router açılırken `/v1/models/{id}` kartlarınd
 - `EVREN_API_KEY` yalnızca router konteynerinde bulunur. İstemciler yalnızca kendi kişisel token'larını bilir.
 - Kişisel token'lar yalnızca SHA-256 özeti olarak saklanır. Yönetici token'ı sabit zamanlı karşılaştırılır. Token'sız ya da kapatılmış token ile yapılan istek `401` alır.
 - Panel internete açık değildir: yalnızca `127.0.0.1` ve `tailscale serve` (tailnet only) üzerinden erişilir, ve yalnızca `PANEL_ADMINS` listesindeki girişler kabul edilir.
-- Dosya araçları yalnızca `data/` altını okuyabilir (yol kaçışına karşı korumalı) ve 50 MB sınırı vardır.
+- Dosya araçları yalnızca `data/inbox/` ve kişinin kendi çıktı klasörünü (`data/out/u<id>/`) okuyabilir. Veritabanı, `.env` yedekleri, gizli dosyalar ve başka kişilerin çıktıları kapalıdır; yol kaçışına karşı korumalıdır ve 50 MB sınırı vardır.
+- Hafıza koleksiyonları ve araç çıktıları kişiye özeldir; yönetici hepsini görür.
+- Araçların dış istekleri SSRF korumalıdır: yalnızca http(s) ve herkese açık IP'ler. İç ağ, docker servisleri ve bulut metadata uçları kapalıdır. yt-dlp'ye giden adresler seçenek olarak yorumlanamaz.
+- Router, gövdeyi `Content-Type` başlığından bağımsız okur ve yolu normalleştirir. Böylece model izinleri, üslup muhafızı ve güvenli mod başlık ya da yol oyunlarıyla atlanamaz. `terms/accept` ve silme/değiştirme uçları yalnızca yöneticiye açıktır.
+- MCP konteyneri panele ağ üzerinden ulaşamaz (compose'da ayrı `edge` / `admin` ağları).
 - Kişisel bir token sızarsa panelden “Yenile” ya da “Durdur” de. Yönetici token'ı sızarsa `.env` içinde yenisini üret ve `docker compose up -d` çalıştır. Kullanım EVREN kredinden düşer.
 - Kota bilgisi: tüm anahtarlar için ortak günlük 25M token ve 500K TPM. Hafta içi 09:00-18:00 arası fiyatlar ×2 uygulanır.
 
