@@ -202,6 +202,22 @@ def record(plan: policy.Plan, chosen: str, tried: list[str], status: int, path: 
         pass
 
 
+# Devre kesici: kapasite hatası veren model bir süre aday listesinin sonuna alınır.
+BENCH: dict[str, float] = {}
+BENCH_SECONDS = float(os.environ.get("ROUTER_BENCH_SECONDS", "60"))
+
+
+def bench(model: str) -> None:
+    BENCH[model] = time.time() + BENCH_SECONDS
+    STATS.setdefault("benched", Counter())[model] += 1
+
+
+def order_candidates(cands: list[str]) -> list[str]:
+    now = time.time()
+    ok = [c for c in cands if BENCH.get(c, 0) <= now]
+    return ok + [c for c in cands if BENCH.get(c, 0) > now]
+
+
 def _should_retry(r: httpx.Response, body_bytes: bytes | None) -> bool:
     if r.status_code in RETRY_STATUS:
         return True
@@ -242,6 +258,7 @@ async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan
     t0 = time.time()
     last: httpx.Response | None = None
     last_bytes = b""
+    plan.candidates = order_candidates(plan.candidates)
     for model in plan.candidates:
         tried.append(model)
         payload = policy.adjust_body(body, model)
@@ -254,6 +271,7 @@ async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan
             r = await asyncio.wait_for(client.send(req, stream=True), limit)
         except asyncio.TimeoutError:
             log.warning("upstream timeout (%ss) on %s, sıradaki aday", limit, model)
+            bench(model)
             continue
         except httpx.HTTPError as e:
             log.warning("upstream error %s on %s", e, model)
@@ -262,6 +280,8 @@ async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan
             data = await r.aread()
             await r.aclose()
             last, last_bytes = r, data
+            if r.status_code in (429, 503):
+                bench(model)
             if _should_retry(r, data) and model != plan.candidates[-1]:
                 log.info("fallback from %s (%s)", model, r.status_code)
                 continue
@@ -436,7 +456,8 @@ async def mood_check(request: Request):
 @app.get("/router/stats")
 async def stats():
     return {"uptime_s": int(time.time() - STATS["started"]), "requests": STATS["requests"],
-            "fallbacks": STATS["fallbacks"], "by_model": STATS["routed"], "by_reason": STATS["reasons"],
+            "fallbacks": STATS["fallbacks"],
+            "benched_now": {m: int(t - time.time()) for m, t in BENCH.items() if t > time.time()}, "by_model": STATS["routed"], "by_reason": STATS["reasons"],
             "recent": list(STATS["recent"])[-15:], "fleet": policy.FLEET}
 
 

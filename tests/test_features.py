@@ -83,4 +83,11 @@ check("kapalıyken ceza yok", auth.cooldown_left(uid, st | {"mood_cooldown": "0"
 s2 = auth.set_settings("t", {"mood_cooldown_n": "999", "mood_cooldown_minutes": "abc"})
 check("ayar aralığa kırpılır", s2["mood_cooldown_n"] == "20" and s2["mood_cooldown_minutes"] == "15")
 
+# --- devre kesici
+from evren_army import router  # noqa: E402
+router.bench("glm-5.3")
+check("dolu model sona alınır", router.order_candidates(["glm-5.3", "deepseek-v4.1-flash"]) == ["deepseek-v4.1-flash", "glm-5.3"])
+router.BENCH["glm-5.3"] = 0
+check("süre bitince eski sıra", router.order_candidates(["glm-5.3", "deepseek-v4.1-flash"])[0] == "glm-5.3")
+
 sys.exit(0 if ok else 1)
