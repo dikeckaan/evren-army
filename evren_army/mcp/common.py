@@ -25,6 +25,12 @@ _client: httpx.AsyncClient | None = None
 # permissions, limits and usage are applied per person. stdio mode falls back to
 # EVREN_ARMY_TOKEN (personal) or ARMY_TOKEN (admin/service).
 CALLER_TOKEN: contextvars.ContextVar[str | None] = contextvars.ContextVar("caller_token", default=None)
+# Kişinin alanı: "" = yönetici / stdio (her şeyi görür), "u<id>" = normal kişi (yalnız kendi çıktı ve hafızası).
+CALLER_SPACE: contextvars.ContextVar[str] = contextvars.ContextVar("caller_space", default="")
+
+
+def space() -> str:
+    return CALLER_SPACE.get()
 STDIO_TOKEN = os.environ.get("EVREN_ARMY_TOKEN") or config.ARMY_TOKEN
 
 
@@ -65,13 +71,20 @@ async def get_json(path: str, **kw) -> dict:
     return r.json()
 
 
+def _allowed_roots() -> list[Path]:
+    sp = space()
+    return [INBOX.resolve(), (OUT / sp).resolve() if sp else OUT.resolve()]
+
+
 def _safe_path(p: str) -> Path:
+    """Yalnız inbox/ ve kişinin kendi çıktı klasörü okunabilir; veritabanı, .env yedekleri, başka kişilerin
+    çıktıları ve gizli (nokta ile başlayan) dosyalar kapalı."""
     path = Path(p)
     if not path.is_absolute():
         path = DATA / path
     path = path.resolve()
-    if not path.is_relative_to(DATA.resolve()):
-        raise EvrenError(f"dosya {DATA} altında olmalı (sunucuda {HOST_DATA_HINT}/inbox içine koyun): {p}")
+    if not any(path.is_relative_to(r) for r in _allowed_roots()) or any(part.startswith(".") for part in path.parts[1:]):
+        raise EvrenError(f"dosya inbox/ ya da kendi çıktı klasörünüzde olmalı (sunucuda {HOST_DATA_HINT}/inbox): {p}")
     if not path.is_file():
         raise EvrenError(f"dosya bulunamadı: {p}")
     if path.stat().st_size > MAX_MEDIA:
@@ -104,8 +117,9 @@ async def to_data_uri(src: str) -> str:
 
 def out_path(prefix: str, ext: str) -> Path:
     import time
-    OUT.mkdir(parents=True, exist_ok=True)
-    return OUT / f"{prefix}-{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(2).hex()}.{ext}"
+    d = OUT / space() if space() else OUT
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"{prefix}-{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(6).hex()}.{ext}"
 
 
 def host_hint(p: Path) -> str:

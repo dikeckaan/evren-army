@@ -50,7 +50,7 @@ def http_app():
     from starlette.routing import Mount, Route
 
     from .. import auth as army_auth
-    from .common import CALLER_TOKEN
+    from .common import CALLER_SPACE, CALLER_TOKEN
 
     servers = {n: build(n, http=True) for n in [*SQUADS, "ordu"]}
 
@@ -71,9 +71,11 @@ def http_app():
             if squad in servers and not who.squad_ok(squad):
                 return await JSONResponse({"error": f"'{squad}' birliğine yetkin yok"}, 403)(scope, receive, send)
             ctx = CALLER_TOKEN.set(tok)
+            ctx2 = CALLER_SPACE.set("" if who.admin else f"u{who.id}")
             try:
                 await self.app(scope, receive, send)
             finally:
+                CALLER_SPACE.reset(ctx2)
                 CALLER_TOKEN.reset(ctx)
 
     @contextlib.asynccontextmanager

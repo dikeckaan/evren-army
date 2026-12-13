@@ -18,14 +18,14 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlsplit, parse_qs, urlparse
 
 import httpx
 from pydantic import Field
 
 from mcp.server.fastmcp import FastMCP
 
-from .common import DATA, safe_get, EvrenError, api, host_hint, load_media, message_text, out_path, post_json
+from .common import DATA, check_url, safe_get, EvrenError, api, host_hint, load_media, message_text, out_path, post_json
 
 YT_KEY = os.environ.get("YOUTUBE_API_KEY", "")
 YTDLP_EXTRA = os.environ.get("YT_DLP_ARGS", "").split()
@@ -108,7 +108,22 @@ def _block_key(args: tuple[str, ...]) -> str | None:
     return (yt_id(url) or url) if url else None
 
 
+YT_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
+
+
 async def _ytdlp(*args: str, timeout: int = 180, cwd: str | None = None) -> tuple[int, str, str]:
+    """Son argüman her zaman URL'dir. '--' ile seçeneklerden ayrılır (argüman enjeksiyonu: '--exec', '-o',
+    '--config-location' gibi değerler URL diye verilemez) ve YouTube dışı adresler SSRF denetiminden geçer."""
+    *opts, url = args
+    if not url.startswith(("http://", "https://")):
+        return 1, "", "ERROR: yalnız http(s) bağlantıları desteklenir"
+    host = (urlsplit(url).hostname or "").lower()
+    if not any(host == h or host.endswith("." + h) for h in YT_HOSTS):
+        try:
+            await check_url(url)
+        except EvrenError as e:
+            return 1, "", f"ERROR: {e}"
+    args = (*opts, "--", url)
     k = _block_key(args)
     if k and _blocked.get(k, 0) > time.time():
         return 1, "", _BOT + " (önbellek)"

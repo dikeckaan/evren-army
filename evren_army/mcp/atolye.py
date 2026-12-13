@@ -789,7 +789,7 @@ def register_kod(m: FastMCP) -> None:
                                      description + feedback, 2500)
             mt = re.search(r"```(?:dot|graphviz)?\s*(.+?)```", text, re.S)
             dot = (mt.group(1) if mt else text).strip()
-            if re.search(r"\b(image|shapefile|fontpath|imagepath)\s*=", dot, re.I):
+            if re.search(r"\b(image|shapefile|fontpath|imagepath|stylesheet|href|url)\s*=|<\s*img\b", dot, re.I):
                 feedback = "\nDış dosya özniteliği (image/shapefile/fontpath) KULLANMA."
                 continue
             dot = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]", "", dot)

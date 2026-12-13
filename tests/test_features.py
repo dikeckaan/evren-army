@@ -116,5 +116,58 @@ _p.safe_mode = 2
 check("güvenli mod: kişi kapalı genel ayarı ezer", not _r.safe_on(_p, {"safe_mode": "1"}))
 check("güvenli mod: yönetici muaf", not _r.safe_on(Principal(id=0, name="a", admin=True), {"safe_mode": "1"}))
 
+# --- güvenlik
+check("yol: çift eğik çizgi normalleşir", _r.normalize_upstream("chat//completions") == "/chat/completions")
+check("yol: ./ normalleşir", _r.normalize_upstream("./chat/completions") == "/chat/completions")
+check("yol: ../ /v1 dışına çıkamaz", _r.normalize_upstream("../../internal/chat") == "/internal/chat")
+check("yol: ters eğik çizgi reddedilir", _r.normalize_upstream("chat\\completions") is None)
+
+import asyncio  # noqa: E402
+from pathlib import Path  # noqa: E402
+from evren_army.mcp import common as _c  # noqa: E402
+
+
+def _blocked(url):
+    try:
+        asyncio.run(_c.check_url(url))
+        return False
+    except _c.EvrenError:
+        return True
+
+
+for _u in ["http://127.0.0.1/", "http://localhost:8790/", "http://169.254.169.254/latest/", "http://10.0.0.5/",
+           "http://[::1]/", "http://[::ffff:127.0.0.1]/", "file:///etc/passwd", "gopher://x/", "http://user:pw@example.com/"]:
+    check(f"ssrf engellenir: {_u}", _blocked(_u))
+
+_c.DATA = Path(tempfile.mkdtemp())
+_c.INBOX, _c.OUT = _c.DATA / "inbox", _c.DATA / "out"
+for _d in (_c.INBOX, _c.OUT / "u7", _c.OUT / "u8"):
+    _d.mkdir(parents=True)
+(_c.DATA / "army.db").write_text("x")
+(_c.INBOX / "a.txt").write_text("x")
+(_c.INBOX / ".gizli").write_text("x")
+(_c.OUT / "u7" / "r.md").write_text("x")
+(_c.OUT / "u8" / "r.md").write_text("x")
+
+
+def _can(p, sp):
+    tok = _c.CALLER_SPACE.set(sp)
+    try:
+        _c._safe_path(p)
+        return True
+    except _c.EvrenError:
+        return False
+    finally:
+        _c.CALLER_SPACE.reset(tok)
+
+
+check("dosya: veritabanı okunamaz", not _can("army.db", "u7"))
+check("dosya: ../ ile kaçılamaz", not _can("inbox/../army.db", "u7"))
+check("dosya: gizli dosya okunamaz", not _can("inbox/.gizli", "u7"))
+check("dosya: inbox okunur", _can("inbox/a.txt", "u7"))
+check("dosya: kendi çıktısı okunur", _can("out/u7/r.md", "u7"))
+check("dosya: başkasının çıktısı okunamaz", not _can("out/u8/r.md", "u7"))
+check("dosya: yönetici veritabanını da okuyamaz", not _can("army.db", ""))
+
 sys.exit(0 if ok else 1)
 

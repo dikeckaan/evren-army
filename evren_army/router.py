@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import re
 import json
+import posixpath
 import logging
 import os
 import time
@@ -586,17 +587,48 @@ async def model_card(model: str, request: Request):
     return await _proxy(request, f"/models/{model}")
 
 
+ADMIN_ONLY = {("POST", "/terms/accept"), ("DELETE", "*"), ("PUT", "*"), ("PATCH", "*")}
+
+
+def normalize_upstream(path: str) -> str | None:
+    """'/chat//completions', '/./chat/completions', '/x/../chat/completions' gibi yolları tek biçime indirir;
+    politika kontrolleri ile yukarı akışa giden yol böylece hep aynı olur."""
+    if "\\" in path or "\x00" in path:
+        return None
+    p = posixpath.normpath("/" + path.lstrip("/"))
+    return "/" if p in ("/", "//") else p
+
+
 async def _proxy(request: Request, upstream_path: str):
     raw = await request.body()
     ctype = request.headers.get("content-type", "")
     who = request.state.who
     body = None
-    if request.method == "POST" and "json" in ctype and raw:
-        try:
-            body = json.loads(raw)
-        except ValueError:
-            body = None
-    model = requested_model(raw, ctype, body) if request.method == "POST" else None
+    models: list[str] = []
+    if not who.admin and ((request.method, upstream_path) in ADMIN_ONLY or (request.method, "*") in ADMIN_ONLY):
+        return err(403, "forbidden", "bu işlem yalnız yönetici")
+    if request.method == "POST" and raw:
+        if "multipart/form-data" in ctype.lower():
+            try:
+                form = await request.form()
+                models = [str(v).strip() for v in form.getlist("model")]
+            except Exception:
+                return err(400, "bad_request", "multipart gövdesi okunamadı")
+            if len(set(models)) > 1:
+                return err(400, "bad_request", "birden fazla 'model' alanı gönderilemez")
+        else:
+            # Content-Type başlığı ne olursa olsun JSON'u okuyoruz: başlığı silerek model izni, üslup
+            # muhafızı ve güvenli mod atlanamasın.
+            try:
+                body = json.loads(raw)
+            except (ValueError, UnicodeDecodeError):
+                if not who.admin:
+                    return err(415, "unsupported_media_type", "gövde JSON ya da multipart/form-data olmalı")
+            if isinstance(body, dict):
+                models = [body.get("model")] if body.get("model") else []
+            elif body is not None and not who.admin:
+                return err(400, "bad_request", "JSON gövdesi bir nesne olmalı")
+    model = models[0] if models else None
     if (model and model not in config.VIRTUAL_MODELS and model != refuseless.MODEL
             and not yardim.is_yardim(model) and not who.model_ok(model)):
         return err(403, "army_model_forbidden", f"'{model}' modeline yetkin yok")
@@ -640,8 +672,11 @@ async def _proxy(request: Request, upstream_path: str):
             return await call(plan, prof)
         plan = policy.Plan([model], "explicit model")
         return await call(plan, "explicit")
+    fwd = upstream_headers(request)
+    if body is not None:
+        fwd = {k: v for k, v in fwd.items() if k.lower() != "content-type"} | {"content-type": "application/json"}
     req = client.build_request(request.method, upstream_path, content=raw,
-                               params=request.query_params, headers=upstream_headers(request))
+                               params=request.query_params, headers=fwd)
     r = await client.send(req, stream=True)
     hdrs = resp_headers(r)
     if "event-stream" in r.headers.get("content-type", ""):
@@ -669,4 +704,7 @@ async def _proxy(request: Request, upstream_path: str):
 
 @app.api_route("/v1/{path:path}", methods=["GET", "POST", "DELETE", "PUT", "PATCH"])
 async def proxy_v1(path: str, request: Request):
-    return await _proxy(request, "/" + path)
+    up = normalize_upstream(path)
+    if up is None:
+        return err(400, "bad_request", "geçersiz yol")
+    return await _proxy(request, up)

@@ -13,7 +13,7 @@ from pydantic import Field
 
 from mcp.server.fastmcp import FastMCP
 
-from .common import (DATA, EvrenError, api, get_json, host_hint, load_media, message_text,
+from .common import (DATA, EvrenError, space, api, get_json, host_hint, load_media, message_text,
                      out_path, post_json, router_root, to_data_uri)
 
 ROUTER = "evren-router"
@@ -246,6 +246,11 @@ def _db() -> sqlite3.Connection:
     return c
 
 
+def _col(collection: str) -> str:
+    """Hafıza kişiye özel: normal kişinin koleksiyonları 'u<id>:' önekiyle saklanır."""
+    return f"{space()}:{collection}" if space() else collection
+
+
 def _chunk(text: str, size: int, overlap: int = 200) -> list[str]:
     paras, out, cur = [p.strip() for p in text.split("\n\n") if p.strip()], [], ""
     for p in paras:
@@ -292,7 +297,7 @@ def register_hafiza(m: FastMCP) -> None:
         vecs = await _embed(chunks)
         with _db() as c:
             c.executemany("INSERT INTO chunks(collection, source, text, meta, vec) VALUES (?,?,?,?,?)",
-                          [(collection, source or "inline", ch, json.dumps(meta or {}, ensure_ascii=False), v.tobytes())
+                          [(_col(collection), source or "inline", ch, json.dumps(meta or {}, ensure_ascii=False), v.tobytes())
                            for ch, v in zip(chunks, vecs)])
         return {"collection": collection, "chunks_added": len(chunks)}
 
@@ -300,7 +305,7 @@ def register_hafiza(m: FastMCP) -> None:
     async def recall(query: str, collection: str = "default", k: int = 5, rerank: bool = True) -> list[dict]:
         """Anlamsal arama: sorguyla en alakalı parçaları getirir (gömme + qwen3-reranker-8b ile yeniden sıralama)."""
         with _db() as c:
-            rows = c.execute("SELECT id, source, text, meta, vec FROM chunks WHERE collection=?", (collection,)).fetchall()
+            rows = c.execute("SELECT id, source, text, meta, vec FROM chunks WHERE collection=?", (_col(collection),)).fetchall()
         if not rows:
             return []
         q = (await _embed([QUERY_INSTRUCT + query]))[0]
@@ -335,14 +340,17 @@ def register_hafiza(m: FastMCP) -> None:
     async def collections() -> list[dict]:
         """Hafızadaki koleksiyonları ve parça sayılarını listeler."""
         with _db() as c:
-            return [{"collection": a, "chunks": b} for a, b in
-                    c.execute("SELECT collection, COUNT(*) FROM chunks GROUP BY collection")]
+            rows = c.execute("SELECT collection, COUNT(*) FROM chunks GROUP BY collection").fetchall()
+            if not space():
+                return [{"collection": a, "chunks": b} for a, b in rows]
+            pre = space() + ":"
+            return [{"collection": a[len(pre):], "chunks": b} for a, b in rows if a.startswith(pre)]
 
     @m.tool()
     async def forget(collection: str) -> dict:
         """Bir koleksiyonu hafızadan siler."""
         with _db() as c:
-            n = c.execute("DELETE FROM chunks WHERE collection=?", (collection,)).rowcount
+            n = c.execute("DELETE FROM chunks WHERE collection=?", (_col(collection),)).rowcount
         return {"collection": collection, "deleted": n}
 
 

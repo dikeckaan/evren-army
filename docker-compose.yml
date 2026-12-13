@@ -8,6 +8,7 @@ services:
     env_file: .env
     volumes: ["./data:/data"]
     ports: ["127.0.0.1:8790:8790"]
+    networks: [edge, admin]
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8790/health')"]
@@ -22,6 +23,7 @@ services:
       HOST_DATA_DIR: /home/ubuntu/evren-army/data
     volumes: ["./data:/data"]
     ports: ["127.0.0.1:8791:8791"]
+    networks: [edge]
     depends_on: [router]
     restart: unless-stopped
   panel:
@@ -33,5 +35,11 @@ services:
       ROUTER_URL: http://router:8790/v1
     volumes: ["./data:/data"]
     ports: ["127.0.0.1:8792:8792"]
+    networks: [admin]
     depends_on: [router]
     restart: unless-stopped
+
+# MCP konteyneri (kullanıcı girdisi işleyen araçlar) panele ağ üzerinden ulaşamasın.
+networks:
+  edge: {}
+  admin: {}
