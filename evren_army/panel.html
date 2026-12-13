@@ -148,6 +148,7 @@ svg text{fill:var(--muted);font-size:10px;font-family:var(--font)}
     </div>
     <div class="chips"><span id="f_activeRow" style="display:none"><label class="chip"><input type="checkbox" id="f_active"> Aktif</label></span>
       <label class="chip"><input type="checkbox" id="f_exempt"> Üslup muhafızından muaf</label>
+      <label class="chip" title="Bu kişi evren-komuta modeli ve /komuta/mcp ile paneldeki her işlemi yazarak yapabilir"><input type="checkbox" id="f_cmd"> Komuta yetkisi (paneli yazarak yönetir)</label>
       <label class="chip">Güvenli mod <select id="f_safe"><option value="0">genel ayar</option><option value="1">açık</option><option value="2">kapalı</option></select></label></div>
   </div>
   <div class="ft"><button onclick="dlgUser.close()">Vazgeç</button><button class="pri" id="dlgSave">Kaydet</button></div>
@@ -261,7 +262,7 @@ function renderUsers(){
   tb.innerHTML=USERS.map(u=>{
     const pct=u.daily_tokens?Math.min(100,u.today_tokens/u.daily_tokens*100):0;
     return `<tr>
-    <td><b>${esc(u.name)}</b><div class="muted">${esc(u.note)}</div></td>
+    <td><b>${esc(u.name)}</b>${u.commander?' <span class="tag" title="paneli yazarak yönetebilir">komuta</span>':''}<div class="muted">${esc(u.note)}</div></td>
     <td class="${u.active?'on':'off'}">${u.active?'aktif':'kapalı'}</td>
     <td>${kind(u)}</td>
     <td>${u.has_evren_key?`<span class="on">kendi</span><div class="muted mono">${esc(u.evren_key_hint)}</div>`:(u.require_own_key?'<span class="off">kendi anahtarı zorunlu</span>':'<span class="muted">varsayılan</span>')}</td>
@@ -316,7 +317,7 @@ function fillForm(u){
   const sq=!u||u.allowed_squads==='*'?new Set(META.squads):new Set(u.allowed_squads.split(','));
   const md=!u||u.allowed_models==='*'?new Set():new Set(u.allowed_models.split(','));
   chips($('#f_squads'),META.squads,sq,'sq');chips($('#f_models'),META.models,md,'md');
-  $('#f_activeRow').style.display=u?'':'none';$('#f_active').checked=u?!!u.active:true;$('#f_exempt').checked=u?!!u.mood_exempt:false;$('#f_safe').value=String(u?(u.safe_mode||0):0);
+  $('#f_activeRow').style.display=u?'':'none';$('#f_active').checked=u?!!u.active:true;$('#f_exempt').checked=u?!!u.mood_exempt:false;$('#f_safe').value=String(u?(u.safe_mode||0):0);$('#f_cmd').checked=u?!!u.commander:false;
   $('#f_key').value='';$('#f_keyClear').checked=false;$('#f_keyClearRow').style.display=u&&u.has_evren_key?'':'none';$('#f_requireOwn').checked=u?!!u.require_own_key:false;
 }
 function formData(){
@@ -325,7 +326,7 @@ function formData(){
   return {name:$('#f_name').value.trim(),note:$('#f_note').value.trim(),max_profile:$('#f_profile').value,
     daily_tokens:parseInt($('#f_daily').value||'0',10),
     allowed_squads:sq.length===META.squads.length?'*':sq.join(','),allowed_models:md.length?md.join(','):'*',
-    active:$('#f_active').checked?1:0,mood_exempt:$('#f_exempt').checked?1:0,safe_mode:Number($('#f_safe').value),require_own_key:$('#f_requireOwn').checked?1:0};
+    active:$('#f_active').checked?1:0,mood_exempt:$('#f_exempt').checked?1:0,safe_mode:Number($('#f_safe').value),commander:$('#f_cmd').checked?1:0,require_own_key:$('#f_requireOwn').checked?1:0};
 }
 function openCreate(){editing=null;$('#dlgTitle').textContent='Yeni kişi';fillForm(null);dlgUser.showModal()}
 function openEdit(id){editing=USERS.find(u=>u.id===id);$('#dlgTitle').textContent='Düzenle: '+editing.name;fillForm(editing);dlgUser.showModal()}

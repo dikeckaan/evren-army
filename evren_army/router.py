@@ -20,7 +20,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import refuseless, yardim, auth as army_auth, config, mood, policy
+from . import komuta, refuseless, yardim, auth as army_auth, config, mood, policy
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("router")
@@ -556,6 +556,8 @@ async def models(request: Request):
         log.warning("upstream /models failed: %s", e)
     virt = [virtual_card(k) for k in config.VIRTUAL_MODELS] + [virtual_card(refuseless.MODEL),
                                                                 virtual_card(yardim.MODEL)]
+    if request.state.who.can_command:
+        virt.append(virtual_card(KOMUTA_MODEL))
     data["data"] = virt + data.get("data", [])
     return data
 
@@ -574,7 +576,11 @@ def virtual_card(name: str) -> dict:
             "description": VIRTUAL_DESC.get(name) or f"hybrid router ({config.VIRTUAL_MODELS[name]})"}
 
 
+KOMUTA_MODEL = "evren-komuta"
+KOMUTA_ALIASES = {KOMUTA_MODEL, "evren-yonetim", "evren-yönetim", "evren-admin"}
+
 VIRTUAL_DESC = {
+    KOMUTA_MODEL: "yönetim: paneldeki her işlemi yazarak yap (yalnız yönetici / komuta yetkili kişi)",
     refuseless.MODEL: "doğrudan cevap modu: gereksiz ret ve vaaz yerine konuya girer",
     yardim.MODEL: "yardım masası: EVREN ordusu nasıl kullanılır (bağlanma, modeller, araçlar, hatalar, kendi izinlerin)",
 }
@@ -582,9 +588,88 @@ VIRTUAL_DESC = {
 
 @app.get("/v1/models/{model}")
 async def model_card(model: str, request: Request):
+    if model in KOMUTA_ALIASES and request.state.who.can_command:
+        return virtual_card(KOMUTA_MODEL)
     if model in config.VIRTUAL_MODELS or model == refuseless.MODEL or yardim.is_yardim(model):
         return virtual_card(yardim.MODEL if yardim.is_yardim(model) else model)
     return await _proxy(request, f"/models/{model}")
+
+
+def _turns(body: dict) -> list[tuple[str, str]]:
+    """Sohbeti (rol, metin) listesine indirir: chat/completions, messages ve responses biçimleri."""
+    items = body.get("messages")
+    if items is None:
+        inp = body.get("input")
+        items = [{"role": "user", "content": inp}] if isinstance(inp, str) else (inp or [])
+    out = []
+    for it in items:
+        if not isinstance(it, dict) or it.get("type") in ("function_call", "function_call_output", "tool_result"):
+            continue
+        c = it.get("content")
+        if isinstance(c, list):
+            c = "\n".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") in
+                          ("text", "input_text", "output_text"))
+        if isinstance(c, str) and it.get("role") in ("user", "assistant"):
+            out.append((it["role"], c))
+    return out
+
+
+async def komuta_llm(request: Request, system: str, user: str) -> str:
+    """Komuta planlayıcısı: güçlü modelden başlayıp yedeğe geçer, kullanım kişiye yazılır."""
+    last = ""
+    for m in order_candidates(["glm-5.3", "deepseek-v4.1-flash", "qwen3.8-flash-next"]):
+        try:
+            r = await client.post("/chat/completions", headers=upstream_headers(request, json_body=True), timeout=120,
+                                  json={"model": m, "max_tokens": 1500, "thinking": False,
+                                        "response_format": {"type": "json_object"},
+                                        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+        except httpx.HTTPError as e:
+            last = str(e)
+            continue
+        if r.status_code == 200:
+            d = r.json()
+            account(request, m, *usage_of(d))
+            text = (d["choices"][0]["message"].get("content") or "").strip()
+            if text:
+                return text
+        last = r.text[:200]
+    raise RuntimeError(f"planlayıcı modele ulaşılamadı: {last}")
+
+
+async def komuta_chat(request: Request, path: str, body: dict) -> Response:
+    who = request.state.who
+    actor = f"komuta:{who.name}"
+    turns = _turns(body)
+    user_text = turns[-1][1] if turns and turns[-1][0] == "user" else ""
+    reply = ""
+    if not user_text.strip():
+        reply = ("Ben evren-komuta. Paneldeki her şeyi yazarak yapabilirsin: kişi ekle/sil/durdur, izin ve limit "
+                 "değiştir, token yenile, kullanım ve denetim kaydı, üslup muhafızı ve güvenli mod ayarları, EVREN "
+                 "anahtarları ve şartlar. Ne yapmak istiyorsun?")
+    elif komuta.CONFIRM_RE.match(user_text) and len(turns) >= 2 and turns[-2][0] == "assistant" \
+            and (plan := komuta.extract_plan(turns[-2][1])):
+        prev_user = next((t for r, t in reversed(turns[:-2]) if r == "user"), "")
+        _, secrets = komuta.mask_secrets(prev_user)
+        reply = "**Onaylandı, uygulanıyor.**\n\n" + await komuta.execute(plan, actor, secrets)
+    else:
+        try:
+            res = await komuta.command(user_text, actor, lambda s, u: komuta_llm(request, s, u),
+                                       models=komuta.KNOWN_MODELS, squads=_squad_names())
+            reply = res.text + (komuta.plan_block(res.plan) if res.pending else "")
+        except Exception as e:
+            reply = f"Komuta işlenemedi: {e}"
+    log.info("komuta user=%s: %s", who.name, user_text[:120].replace("\n", " "))
+    data, ctype = mood.canned(path, bool(body.get("stream")), reply)
+    return Response(data, status_code=200, media_type=ctype,
+                    headers={"X-Router-Model": KOMUTA_MODEL, "X-Router-Reason": "komuta"})
+
+
+def _squad_names() -> list[str]:
+    try:
+        from .mcp.squads import SQUADS
+        return list(SQUADS)
+    except Exception:
+        return []
 
 
 ADMIN_ONLY = {("POST", "/terms/accept"), ("DELETE", "*"), ("PUT", "*"), ("PATCH", "*")}
@@ -629,13 +714,17 @@ async def _proxy(request: Request, upstream_path: str):
             elif body is not None and not who.admin:
                 return err(400, "bad_request", "JSON gövdesi bir nesne olmalı")
     model = models[0] if models else None
-    if (model and model not in config.VIRTUAL_MODELS and model != refuseless.MODEL
+    if model in KOMUTA_ALIASES and not who.can_command:
+        return err(403, "army_command_forbidden", "evren-komuta yalnız yöneticiye ve panelden komuta yetkisi verilen kişilere açık")
+    if (model and model not in config.VIRTUAL_MODELS and model != refuseless.MODEL and model not in KOMUTA_ALIASES
             and not yardim.is_yardim(model) and not who.model_ok(model)):
         return err(403, "army_model_forbidden", f"'{model}' modeline yetkin yok")
     if isinstance(body, dict) and upstream_path.rstrip("/") in ROUTABLE:
         blocked = await mood_gate(request, upstream_path.rstrip("/"), body)
         if blocked is not None:
             return blocked
+        if model in KOMUTA_ALIASES:
+            return await komuta_chat(request, upstream_path.rstrip("/"), body)
         st = await asyncio.to_thread(army_auth.get_settings)
         safe = safe_on(who, st)
         if safe:

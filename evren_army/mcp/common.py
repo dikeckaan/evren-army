@@ -27,6 +27,9 @@ _client: httpx.AsyncClient | None = None
 CALLER_TOKEN: contextvars.ContextVar[str | None] = contextvars.ContextVar("caller_token", default=None)
 # Kişinin alanı: "" = yönetici / stdio (her şeyi görür), "u<id>" = normal kişi (yalnız kendi çıktı ve hafızası).
 CALLER_SPACE: contextvars.ContextVar[str] = contextvars.ContextVar("caller_space", default="")
+CALLER_NAME: contextvars.ContextVar[str] = contextvars.ContextVar("caller_name", default="")
+# Komuta (yönetim) yetkisi: HTTP'de kişiye göre ayarlanır; stdio (sunucudaki yerel kullanım) yöneticidir.
+CALLER_COMMAND: contextvars.ContextVar[bool] = contextvars.ContextVar("caller_command", default=True)
 
 
 def space() -> str:

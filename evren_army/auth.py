@@ -61,7 +61,7 @@ def db() -> sqlite3.Connection:
         for col, ddl in (("kindness", "REAL DEFAULT 100"), ("incidents", "INTEGER DEFAULT 0"),
                          ("mood_exempt", "INTEGER DEFAULT 0"), ("evren_key_enc", "TEXT"),
                          ("evren_key_hint", "TEXT"), ("require_own_key", "INTEGER DEFAULT 0"),
-                         ("safe_mode", "INTEGER DEFAULT 0")):
+                         ("safe_mode", "INTEGER DEFAULT 0"), ("commander", "INTEGER DEFAULT 0")):
             if col not in cols:
                 c.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
         _local.c = c
@@ -86,6 +86,11 @@ class Principal:
     evren_key: str | None = None       # person's own EVREN key (decrypted), if any
     require_own_key: bool = False
     safe_mode: int = 0                 # 0 = genel ayar, 1 = açık, 2 = kapalı
+    commander: bool = False            # komuta: paneldeki her işlemi sözlü komutla yapabilir (yalnız panelden verilir)
+
+    @property
+    def can_command(self) -> bool:
+        return self.admin or self.commander
 
     def model_ok(self, model: str) -> bool:
         return self.allowed_models is None or model in self.allowed_models
@@ -130,7 +135,8 @@ def authenticate(token: str) -> Principal | None:
                      allowed_models=_csv(row["allowed_models"]), allowed_squads=_csv(row["allowed_squads"]),
                      daily_tokens=row["daily_tokens"] or 0, kindness=row["kindness"] if row["kindness"] is not None else 100.0,
                      mood_exempt=bool(row["mood_exempt"]), evren_key=decrypt(row["evren_key_enc"]),
-                     require_own_key=bool(row["require_own_key"]), safe_mode=int(row["safe_mode"] or 0))
+                     require_own_key=bool(row["require_own_key"]), safe_mode=int(row["safe_mode"] or 0),
+                     commander=bool(row["commander"]))
 
 
 def token_from_headers(headers) -> str:
@@ -169,7 +175,12 @@ def create_user(actor: str, name: str, **opts) -> tuple[dict, str]:
          opts.get("allowed_models", "*"), opts.get("allowed_squads", "*"), int(opts.get("daily_tokens", 0)),
          int(time.time())))
     audit(actor, "create", name)
-    return get_user_by_name(name), tok
+    u = get_user_by_name(name)
+    rest = {k: v for k, v in opts.items() if k in EDITABLE and k not in
+            ("note", "max_profile", "allowed_models", "allowed_squads", "daily_tokens")}
+    if rest:
+        u = update_user(actor, u["id"], rest)
+    return u, tok
 
 
 def rotate_token(actor: str, uid: int) -> str:
@@ -181,11 +192,13 @@ def rotate_token(actor: str, uid: int) -> str:
 
 
 EDITABLE = {"note", "active", "max_profile", "allowed_models", "allowed_squads", "daily_tokens", "mood_exempt",
-            "require_own_key", "safe_mode"}
+            "require_own_key", "safe_mode", "commander"}
+# Komuta (sözlü yönetim) ile değiştirilebilenler: komuta yetkisi kendisi yalnız panelden (tailnet) verilir.
+COMMAND_EDITABLE = EDITABLE - {"commander"}
 
 
-def update_user(actor: str, uid: int, fields: dict) -> dict:
-    f = {k: v for k, v in fields.items() if k in EDITABLE}
+def update_user(actor: str, uid: int, fields: dict, allowed: set[str] | None = None) -> dict:
+    f = {k: v for k, v in fields.items() if k in (allowed if allowed is not None else EDITABLE)}
     if "max_profile" in f and f["max_profile"] not in PROFILES:
         raise ValueError("geçersiz profil")
     if f:

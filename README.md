@@ -218,6 +218,27 @@ Panelde yapabileceklerin:
 - EVREN kota durumu
 - denetim kaydı
 
+### Komuta: paneli yazarak yönet
+
+Paneldeki her işlem düz Türkçe yazılarak da yapılabilir. İki yol var:
+
+- **Sohbet modeli `evren-komuta`**: router'a bağlı herhangi bir istemcide model olarak seçilir.
+  Örnek: "duygu için ofis ve kasif birliklerini aç, günlük limiti 500 bin yap", "bugün en çok kim token harcadı?",
+  "test ile başlayan kişileri sil".
+- **MCP ucu `/komuta/mcp`**: 20 araç. Biri sözlü `komut`, diğerleri tek tek panel işlemleri
+  (`kisiler`, `kisi_ekle`, `kisi_guncelle`, `token_yenile`, `kisi_sil`, `ayar_degistir`, `anahtar_ayarla`, `sartlari_kabul`, `kullanim`, `denetim` …).
+  `/ordu` içinde yer almaz.
+
+Yetki ve güvenlik:
+
+- Yalnız yönetici (`ARMY_TOKEN`) ve panelde **"Komuta yetkisi"** kutusu işaretli kişiler kullanabilir. Diğerleri 403 alır.
+  Bu modeli ve ucu da göremezler.
+- Komuta yetkisinin kendisi yalnız panelden verilir. Sözlü komutla verilemez ya da alınamaz.
+- Geri alınamaz adımlar önce plan olarak gösterilir: silme, token yenileme, EVREN anahtarı, şart kabulü.
+  Sohbette "onaylıyorum", MCP'de `onay=true` gelmeden uygulanmaz.
+- İstekteki anahtar ve token benzeri dizgiler dil modeline maskeli gider. Yeni token'lar modele hiç gönderilmez.
+- Her işlem denetim kaydına `komuta:<kişi>` olarak yazılır.
+
 ### Üslup muhafızı (nezaket puanı)
 
 Router, her insan mesajının üslubunu ölçer: küfür, hakaret ve öfke. Ölçüm `laya` ile yapılır, yanında Türkçe/İngilizce küfür sözlüğü de çalışır (laya'ya ulaşılamazsa yalnızca sözlük kullanılır). Araç sonuçları ve `<system-reminder>` blokları değerlendirilmez; yalnızca kişinin kendi yazdığı son mesaja bakılır. Yönetici/servis token'ı muhafızdan muaftır.

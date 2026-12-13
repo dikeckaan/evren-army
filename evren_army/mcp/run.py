@@ -14,6 +14,7 @@ import os
 from mcp.server.fastmcp import FastMCP
 
 from .. import config
+from .komuta_squad import DESC as KOMUTA_DESC, register_komuta
 from .squads import SQUADS
 
 ARMY_INSTRUCTIONS = (
@@ -38,6 +39,10 @@ def build(name: str, http: bool = False) -> FastMCP:
         for _, (_, reg) in SQUADS.items():
             reg(m)
         return m
+    if name == "komuta":  # yönetim: /ordu'ya dahil değil
+        m = FastMCP("evren-komuta", instructions=f"{KOMUTA_DESC}. Geri alınamaz işlemler onay ister.", **kw)
+        register_komuta(m)
+        return m
     desc, reg = SQUADS[name]
     m = FastMCP(f"evren-{name}", instructions=f"{desc}. {ARMY_INSTRUCTIONS}", **kw)
     reg(m)
@@ -50,9 +55,9 @@ def http_app():
     from starlette.routing import Mount, Route
 
     from .. import auth as army_auth
-    from .common import CALLER_SPACE, CALLER_TOKEN
+    from .common import CALLER_COMMAND, CALLER_NAME, CALLER_SPACE, CALLER_TOKEN
 
-    servers = {n: build(n, http=True) for n in [*SQUADS, "ordu"]}
+    servers = {n: build(n, http=True) for n in [*SQUADS, "ordu", "komuta"]}
 
     class PersonAuth:
         """Pure ASGI middleware: per-person token + squad permission, caller token in a contextvar."""
@@ -68,13 +73,19 @@ def http_app():
             if who is None:
                 return await JSONResponse({"error": "unauthorized"}, 401)(scope, receive, send)
             squad = scope["path"].strip("/").split("/")[0]
-            if squad in servers and not who.squad_ok(squad):
+            if squad == "komuta" and not who.can_command:
+                return await JSONResponse({"error": "komuta yalnız yöneticiye ve komuta yetkili kişilere açık"}, 403)(scope, receive, send)
+            if squad in servers and squad != "komuta" and not who.squad_ok(squad):
                 return await JSONResponse({"error": f"'{squad}' birliğine yetkin yok"}, 403)(scope, receive, send)
             ctx = CALLER_TOKEN.set(tok)
             ctx2 = CALLER_SPACE.set("" if who.admin else f"u{who.id}")
+            ctx3 = CALLER_COMMAND.set(who.can_command)
+            ctx4 = CALLER_NAME.set(who.name)
             try:
                 await self.app(scope, receive, send)
             finally:
+                CALLER_NAME.reset(ctx4)
+                CALLER_COMMAND.reset(ctx3)
                 CALLER_SPACE.reset(ctx2)
                 CALLER_TOKEN.reset(ctx)
 
@@ -92,7 +103,7 @@ def http_app():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("squad", nargs="?", default="ordu", choices=[*SQUADS, "ordu"])
+    ap.add_argument("squad", nargs="?", default="ordu", choices=[*SQUADS, "ordu", "komuta"])
     ap.add_argument("--http", action="store_true")
     ap.add_argument("--port", type=int, default=int(os.environ.get("MCP_PORT", 8791)))
     a = ap.parse_args()

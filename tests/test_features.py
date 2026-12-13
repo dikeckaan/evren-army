@@ -183,5 +183,46 @@ check("yardım: README'deki eski sayı ezilir",
       == f"{_n_sq} birlikte toplam {_n_tl} araç")
 check("yardım: katalog canlı sayıyı söylüyor", f"{_n_sq} birlik, {_n_tl} araç" in yardim._catalog())
 
+# --- komuta (sözlü yönetim)
+from evren_army import komuta as _k  # noqa: E402
+
+_cu, _ctok = auth.create_user("t", "komuta-hedef", note="ekip", safe_mode=1)
+check("oluştururken ek alanlar uygulanır", _cu["safe_mode"] == 1)
+_cp = auth.authenticate(_ctok)
+check("komuta: normal kişi yetkisiz", not _cp.can_command)
+auth.update_user("panel", _cu["id"], {"commander": 1})
+check("komuta: panelden verilen yetki çalışır", auth.authenticate(_ctok).can_command)
+auth.update_user("panel", _cu["id"], {"commander": 0})
+check("komuta: komuta aracı yetki veremez", auth.update_user("x", _cu["id"], {"commander": 1}, auth.COMMAND_EDITABLE)["commander"] == 0)
+try:
+    _k._norm_fields({"commander": 1})
+    check("komuta: alan normalleştirme yetki alanını reddeder", False)
+except _k.KomutaError:
+    check("komuta: alan normalleştirme yetki alanını reddeder", True)
+check("komuta: kişi kısmi adla bulunur", _k.find_user("hedef")["name"] == "komuta-hedef")
+_mt, _sec = _k.mask_secrets("anahtarı army_kaan_" + "A" * 30 + " yap")
+check("komuta: gizli değer modele gitmez", "army_kaan_" not in _mt and len(_sec) == 1)
+check("komuta: gizli değer geri konur", _k._unmask({"a": _mt}, _sec)["a"].count("A" * 30) == 1)
+check("komuta: plan sohbetten okunur", _k.extract_plan("x" + _k.plan_block([{"op": "kisi_sil", "args": {"kisi": "a"}}]))[0]["op"] == "kisi_sil")
+
+
+async def _fake(plan):
+    async def llm(system, user):
+        return __import__("json").dumps({"plan": plan, "ozet": "test"})
+    return llm
+
+_r1 = asyncio.run(_k.command("sil", "komuta:t", asyncio.run(_fake([{"op": "kisi_sil", "args": {"kisi": "komuta-hedef"}}]))))
+check("komuta: silme onaysız uygulanmaz", _r1.pending and _k.find_user("komuta-hedef"))
+_r2 = asyncio.run(_k.command("limit", "komuta:t", asyncio.run(_fake([{"op": "kisi_guncelle", "args": {"kisi": "komuta-hedef", "alanlar": {"daily_tokens": "500.000", "allowed_squads": ["ofis", "kasif"]}}}]))))
+_u2 = _k.find_user("komuta-hedef")
+check("komuta: güncelleme uygulanır", _u2["daily_tokens"] == 500000 and _u2["allowed_squads"] == "ofis,kasif")
+_r3 = asyncio.run(_k.command("yetki ver", "komuta:t", asyncio.run(_fake([{"op": "kisi_guncelle", "args": {"kisi": "komuta-hedef", "alanlar": {"commander": 1}}}]))))
+check("komuta: plan yoluyla da yetki verilemez", "panelden" in _r3.text and not _k.find_user("komuta-hedef")["commander"])
+_r4 = asyncio.run(_k.command("x", "komuta:t", asyncio.run(_fake([{"op": "os_system", "args": {}}]))))
+check("komuta: bilinmeyen işlem çalışmaz", "bilinmeyen" in _r4.text)
+asyncio.run(_k.execute([{"op": "kisi_sil", "args": {"kisi": "komuta-hedef"}}], "komuta:t"))
+check("komuta: onaylı silme uygulanır", all(u["name"] != "komuta-hedef" for u in auth.list_users()))
+check("komuta: denetim kaydına yazılır", any(a["actor"] == "komuta:t" for a in auth.audit_log(20)))
+
 sys.exit(0 if ok else 1)
 
