@@ -253,7 +253,8 @@ async def make_plan(body: dict, path: str, profile: str, call_systemone) -> Plan
         cls = await classify(f.text, call_systemone) or heuristic(f.text)
 
     score = cls["difficulty"] + (0.3 if cls["task"] in ("kod", "akil") else 0.0)
-    tier = 1 if score < 0.8 else 2 if score < 1.45 else 3
+    # laya zorluk puanı sıkışık dağılıyor (gerçek sorularla ölçüldü): basit ~0.2-0.4, zor ~0.8+
+    tier = 1 if score < 0.75 else 2 if score < 1.05 else 3
     if f.has_tools:
         tier = max(tier, 2)
     tier = min(3, max(1, tier + shift))

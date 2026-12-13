@@ -8,7 +8,7 @@ async def fake(payload):
     t = payload["state"]["body"]
     hard = "kanıtla" in t or "mimari" in t
     return {"answers": {"gorev": {"choice": "kod" if "python" in t.lower() else "akil" if hard else "yazi"},
-                        "zorluk": {"score": 1.9 if hard else 0.9}}}
+                        "zorluk": {"score": 1.9 if hard else 0.6}}}
 
 
 def first(body, profile="balanced"):
