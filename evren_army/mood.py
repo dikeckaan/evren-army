@@ -30,6 +30,8 @@ _ROOTS = [
     r"orospu\w*", r"oç", r"o\.ç", r"piç\w*", r"yarra[kğ]\w*", r"yarram\w*", r"göt", r"götveren\w*", r"götün\w*", r"götlek\w*", r"amına", r"amını",
     r"amcı[kğ]\w*", r"ananı", r"anana", r"ananın", r"bacını", r"gavat\w*", r"pezevenk\w*", r"kahpe\w*",
     r"ibne\w*", r"şerefsiz\w*", r"haysiyetsiz\w*", r"dalyarak\w*", r"yavşak\w*", r"puşt\w*",
+    r"sıç(?:ayım|arım|ayim|arim|ar|tım|tın|tı|tığım\w*|tığın\w*|mak|ıyım|sın|ıp)", r"sıçıcam", r"sıçacağım",
+    r"bok", r"boku", r"boktan", r"bokum", r"boka", r"hassiktir\w*", r"taşak\w*", r"yarak\w*", r"sikik\w*", r"sikko\w*",
     r"fuck\w*", r"motherfuck\w*", r"shit\w*", r"bitch\w*", r"asshole\w*", r"cunt\w*", r"dickhead\w*",
 ]
 PROFANITY = re.compile(rf"(?<![{_L}])(?:{'|'.join(_ROOTS)})(?![{_L}])", re.IGNORECASE)
@@ -104,13 +106,17 @@ async def measure(text: str, call_systemone) -> dict:
 
 def penalty(m: dict) -> float:
     """0 (kusursuz) .. 100 (en kötü)."""
-    return min(100.0, 60 * m["profanity"] + 40 * m["insult"] + 20 * (m["anger"] / 2))
+    # laya'nın öfke puanı tek başına gürültülü (masum cümlelere de yüksek verebiliyor);
+    # yalnız küfür/hakaret sinyali varken hesaba katılır.
+    support = max(m["profanity"], m["insult"]) >= 0.3
+    return min(100.0, 60 * m["profanity"] + 40 * m["insult"] + (20 * (m["anger"] / 2) if support else 0))
 
 
 def should_block(m: dict, kindness: float) -> bool:
     if m["profanity"] >= BLOCK_PROFANITY or m["insult"] >= BLOCK_INSULT:
         return True
-    return m["anger"] >= BLOCK_ANGER and kindness < BLOCK_ANGER_BELOW_SCORE
+    support = max(m["profanity"], m["insult"]) >= 0.3
+    return support and m["anger"] >= BLOCK_ANGER and kindness < BLOCK_ANGER_BELOW_SCORE
 
 
 # ------------------------------------------------------------------ canned replies
