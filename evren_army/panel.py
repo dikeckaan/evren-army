@@ -65,7 +65,7 @@ async def meta(request: Request):
                  if m["id"] not in config.VIRTUAL_MODELS] or KNOWN_MODELS
     return {"actor": request.state.actor, "models": model_ids, "squads": list(SQUADS),
             "profiles": auth.PROFILES, "public_mcp": PUBLIC_MCP, "public_router": PUBLIC_ROUTER,
-            "evren_key_set": bool(config.EVREN_API_KEY),
+            "evren_key_set": auth.default_key_info()["set"], "default_key": auth.default_key_info(),
             "quota": quota if isinstance(quota, dict) else {"error": str(quota)},
             "stats": stats if isinstance(stats, dict) else {"error": str(stats)}}
 
@@ -137,3 +137,92 @@ async def mood_events():
 async def reset_kindness(uid: int, request: Request):
     auth.reset_kindness(request.state.actor, uid)
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ EVREN keys + terms
+
+async def _evren(method: str, path: str, key: str, **kw):
+    async with httpx.AsyncClient(base_url=config.EVREN_BASE_URL, timeout=20) as c:
+        r = await c.request(method, path, headers={"Authorization": f"Bearer {key}"}, **kw)
+        try:
+            body = r.json()
+        except ValueError:
+            body = {"raw": r.text[:300]}
+        return r.status_code, body
+
+
+async def _check_key(key: str) -> dict:
+    """Validate a key and report its terms status."""
+    st, body = await _evren("GET", "/terms/status", key)
+    if st == 401:
+        raise HTTPException(400, "EVREN anahtarı geçersiz (401). evren_llm_ ile başladığından emin ol.")
+    if st >= 400:
+        raise HTTPException(502, f"EVREN yanıtı {st}: {body}")
+    return body
+
+
+def _key_for(target: str) -> str:
+    if target == "default":
+        key, _ = auth.default_evren_key()
+    else:
+        key = auth.user_evren_key(int(target))
+    if not key:
+        raise HTTPException(404, "bu hedef için anahtar yok")
+    return key
+
+
+def _clean_key(b: dict) -> str:
+    key = (b.get("key") or "").strip()
+    if not key.startswith("evren_llm_"):
+        raise HTTPException(400, "anahtar evren_llm_ ile başlamalı (evren_plt_ bu geçitte geçmez)")
+    return key
+
+
+@app.put("/api/evren-key")
+async def set_default_key(request: Request):
+    key = _clean_key(await request.json())
+    terms = await _check_key(key)
+    auth.set_default_evren_key(request.state.actor, key)
+    return {"key": auth.default_key_info(), "terms": terms}
+
+
+@app.delete("/api/evren-key")
+async def clear_default_key(request: Request):
+    auth.set_default_evren_key(request.state.actor, None)
+    return {"key": auth.default_key_info()}
+
+
+@app.put("/api/users/{uid}/evren-key")
+async def set_user_key(uid: int, request: Request):
+    key = _clean_key(await request.json())
+    terms = await _check_key(key)
+    return {"user": auth.set_user_evren_key(request.state.actor, uid, key), "terms": terms}
+
+
+@app.delete("/api/users/{uid}/evren-key")
+async def clear_user_key(uid: int, request: Request):
+    return {"user": auth.set_user_evren_key(request.state.actor, uid, None)}
+
+
+@app.get("/api/terms/{target}")
+async def terms(target: str, text: bool = False):
+    key = _key_for(target)
+    st, status = await _evren("GET", "/terms/status", key)
+    out = {"status": status}
+    if text and st < 400 and not status.get("accepted"):
+        _, t = await _evren("GET", "/terms/text", key)
+        out["text"] = t.get("content", "")
+        out["version"] = t.get("version", status.get("current_version"))
+    return out
+
+
+@app.post("/api/terms/{target}/accept")
+async def accept_terms(target: str, request: Request):
+    b = await request.json()
+    key = _key_for(target)
+    st, body = await _evren("POST", "/terms/accept", key, json={"version": int(b["version"])})
+    if st >= 400:
+        raise HTTPException(st, str(body))
+    who = "varsayılan" if target == "default" else auth.get_user(int(target))["name"]
+    auth.audit(request.state.actor, "terms_accept", who, f"v{b['version']}")
+    return body

@@ -138,6 +138,14 @@ Kullanım (istek, giriş ve çıkış token'ı) kişi, gün ve model bazında ka
 
 `.env` içindeki `ARMY_TOKEN` **yönetici/servis token'ıdır**. Bu token tam yetkilidir ve panelin kendisi tarafından kullanılır. Kişilere dağıtılmaz.
 
+### EVREN anahtarları: varsayılan ve kişi başına
+
+- **Varsayılan anahtar:** Panelin en üstündeki "EVREN anahtarı (varsayılan)" kutusundan girilir. Panelden girilen anahtar `.env` içindeki `EVREN_API_KEY`'in önüne geçer. Kendi anahtarı olmayan kişilerin istekleri bu hesaptan gider.
+- **Kişinin kendi anahtarı:** Kişiyi düzenle ekranındaki "Kendi EVREN anahtarı" alanından girilir. Bu kişinin istekleri (router'ın laya ile yaptığı model seçimi ve üslup ölçümü dahil) **onun EVREN hesabından** gider. Kredi ve günlük kota ondan düşer. Yanıtta `X-Army-Evren-Account: own|panel|.env` başlığı hangi hesabın kullanıldığını gösterir.
+- **"Kendi anahtarı yoksa kullanamasın":** Bu seçenek açıksa, anahtarı tanımlı olmayan kişi varsayılan hesabı kullanamaz ve `403 army_no_evren_key` alır.
+- **Saklama:** Anahtarlar `EVREN_ARMY_SECRET` ile Fernet (AES) şifrelenerek saklanır ve panelde yalnızca ilk/son birkaç karakteri görünür. Sunucu yöneticisi teknik olarak anahtarı çözebilir; anahtarını veren kişi bunu bilmeli.
+- **Kaydederken kontrol:** Panel anahtarı kaydederken EVREN'e sorar. Geçersiz bir anahtar reddedilir. **Kullanım şartları onaylı değilse** panel şartların metnini gösterir ve "Sözleşmeyi kabul edeyim mi?" diye sorar. Onay verilirse `POST /v1/terms/accept` çağrılır ve denetim kaydına yazılır. Daha sonra kontrol etmek için "Sözleşmeyi kontrol et" butonu kullanılabilir.
+
 ### Panel (yalnızca Tailscale)
 
 Panel `127.0.0.1:8792` adresinde dinler ve dışarıya yalnızca **tailnet içinde** `tailscale serve` ile açılır:

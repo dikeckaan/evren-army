@@ -37,12 +37,14 @@ STATS = {"started": time.time(), "routed": Counter(), "reasons": Counter(), "fal
 DECISION_LOG = os.path.join(config.DATA_DIR, "router-decisions.jsonl")
 
 
-def upstream_headers(req: Request | None = None, json_body: bool = False) -> dict:
+def upstream_headers(req: Request | None = None, json_body: bool = False, key: str | None = None) -> dict:
     h = {}
     if req is not None:
         h = {k: v for k, v in req.headers.items() if k.lower() not in HOP}
-    if config.EVREN_API_KEY:
-        h["Authorization"] = f"Bearer {config.EVREN_API_KEY}"
+        key = key or getattr(req.state, "evren_key", None)
+    key = key or army_auth.default_evren_key()[0]
+    if key:
+        h["Authorization"] = f"Bearer {key}"
     if json_body:
         h["content-type"] = "application/json"
     return h
@@ -55,8 +57,8 @@ def resp_headers(r: httpx.Response) -> dict:
 @app.on_event("startup")
 async def startup():
     global client
-    if not config.EVREN_API_KEY:
-        log.error("EVREN_API_KEY is empty - upstream calls will fail")
+    if not army_auth.default_evren_key()[0]:
+        log.warning("no default EVREN key yet (.env or panel) - only people with their own key can call")
     if not config.ARMY_TOKEN:
         raise RuntimeError("ARMY_TOKEN must be set")
     os.makedirs(config.DATA_DIR, exist_ok=True)
@@ -102,6 +104,11 @@ async def auth(request: Request, call_next):
         if used >= who.daily_tokens:
             return err(429, "army_daily_limit", f"kişisel günlük token limitin doldu ({used}/{who.daily_tokens})")
     request.state.who = who
+    if request.url.path.startswith("/v1/") or request.url.path.startswith("/router/explain"):
+        try:
+            request.state.evren_key, request.state.key_source = army_auth.evren_key_for(who)
+        except army_auth.NoEvrenKey as e:
+            return err(403, "army_no_evren_key", str(e))
     return await call_next(request)
 
 
@@ -153,10 +160,15 @@ async def health():
     return {"ok": True}
 
 
-async def call_systemone(payload: dict) -> dict:
-    r = await client.post("/systemone", json=payload, headers=upstream_headers(), timeout=20)
+async def call_systemone(payload: dict, key: str | None = None) -> dict:
+    r = await client.post("/systemone", json=payload, headers=upstream_headers(key=key), timeout=20)
     r.raise_for_status()
     return r.json()
+
+
+def systemone_for(request: Request):
+    key = getattr(request.state, "evren_key", None)
+    return lambda payload: call_systemone(payload, key)
 
 
 def record(plan: policy.Plan, chosen: str, tried: list[str], status: int, path: str, dt: float, user: str = "-"):
@@ -219,6 +231,7 @@ async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan
             "X-Router-Model": model,
             "X-Router-Reason": plan.reason.encode("ascii", "replace").decode(),
             "X-Router-Tried": ",".join(tried),
+            "X-Army-Evren-Account": getattr(request.state, "key_source", "-"),
         }
         record(plan, model, tried, r.status_code, path, time.time() - t0, who.name)
         if stream:
@@ -271,7 +284,7 @@ async def mood_gate(request: Request, path: str, body: dict):
     text = mood.human_text(body)
     if len(text) < 2:
         return None
-    m = await mood.measure(text, call_systemone)
+    m = await mood.measure(text, systemone_for(request))
     pen = mood.penalty(m)
     block = st["mood_block"] == "1" and mood.should_block(m, who.kindness)
     if st["mood_measure"] == "1" or block:
@@ -302,7 +315,7 @@ async def explain(request: Request):
     """Dry-run: show which model would be picked, without calling it."""
     body = await request.json()
     prof = profile_for(request, body.get("model", "evren-router")) or config.DEFAULT_PROFILE
-    plan = await policy.make_plan(body, "/chat/completions", prof, call_systemone)
+    plan = await policy.make_plan(body, "/chat/completions", prof, systemone_for(request))
     return {"candidates": plan.candidates, "reason": plan.reason, "features": plan.features,
             "classification": plan.classification, "profile": prof}
 
@@ -368,7 +381,7 @@ async def _proxy(request: Request, upstream_path: str):
             return blocked
         prof = profile_for(request, model or "")
         if prof:
-            plan = await policy.make_plan(body, upstream_path, prof, call_systemone)
+            plan = await policy.make_plan(body, upstream_path, prof, systemone_for(request))
             plan.candidates = [c for c in plan.candidates if who.model_ok(c)]
             if not plan.candidates:
                 return err(403, "army_model_forbidden", "router'ın seçebileceği modellerin hiçbirine yetkin yok")

@@ -55,12 +55,25 @@ svg text{fill:var(--muted);font-size:10px;font-family:var(--font)}
   <span id="actor" class="pill"></span>
 </header>
 <main>
+  <section>
+    <h2>EVREN anahtarı (varsayılan) <span class="muted" style="font-weight:400">kendi anahtarı olmayan kişilerin istekleri bu hesaptan gider</span></h2>
+    <div class="body" style="display:grid;gap:10px">
+      <div id="dkInfo" class="muted"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input id="dkInput" type="password" autocomplete="off" placeholder="evren_llm_..." style="flex:1;min-width:240px">
+        <button class="pri" onclick="saveDefaultKey()">Kaydet ve doğrula</button>
+        <button onclick="checkTerms('default','varsayılan hesap',true)">Sözleşmeyi kontrol et</button>
+        <button class="danger" id="dkClear" onclick="clearDefaultKey()">Kaldır</button>
+      </div>
+    </div>
+  </section>
+
   <div class="cards" id="cards"></div>
 
   <section>
     <h2>Kişiler ve tokenlar <span class="sp"></span><button class="pri" onclick="openCreate()">+ Yeni kişi</button></h2>
     <div class="scroll"><table id="users"><thead><tr>
-      <th>Kişi</th><th>Durum</th><th>Nezaket</th><th>Token</th><th>Profil tavanı</th><th>Birlikler</th><th>Modeller</th><th>Bugün</th><th>Son kullanım</th><th></th>
+      <th>Kişi</th><th>Durum</th><th>Nezaket</th><th>EVREN hesabı</th><th>Token</th><th>Profil tavanı</th><th>Birlikler</th><th>Modeller</th><th>Bugün</th><th>Son kullanım</th><th></th>
     </tr></thead><tbody></tbody></table></div>
   </section>
 
@@ -105,6 +118,11 @@ svg text{fill:var(--muted);font-size:10px;font-family:var(--font)}
     </div>
     <div><label>MCP birlikleri <span class="muted">(hepsi seçiliyse /ordu da açılır)</span></label><div class="chips" id="f_squads"></div></div>
     <div><label>Modeller <span class="muted">(hiçbiri seçili değilse hepsi serbest)</span></label><div class="chips" id="f_models"></div></div>
+    <div class="grid2">
+      <div><label>Kendi EVREN anahtarı <span class="muted">(boş bırakırsan değişmez)</span></label><input id="f_key" type="password" autocomplete="off" placeholder="evren_llm_..."></div>
+      <div style="align-self:end" class="chips"><label class="chip" id="f_keyClearRow"><input type="checkbox" id="f_keyClear"> Kendi anahtarını kaldır</label>
+        <label class="chip"><input type="checkbox" id="f_requireOwn"> Kendi anahtarı yoksa kullanamasın</label></div>
+    </div>
     <div class="chips"><span id="f_activeRow" style="display:none"><label class="chip"><input type="checkbox" id="f_active"> Aktif</label></span>
       <label class="chip"><input type="checkbox" id="f_exempt"> Üslup muhafızından muaf</label></div>
   </div>
@@ -123,6 +141,15 @@ svg text{fill:var(--muted);font-size:10px;font-family:var(--font)}
     <div><label>Codex · ~/.codex/config.toml</label><pre id="snCodex"></pre></div>
   </div>
   <div class="ft"><button class="pri">Kapat</button></div>
+</form></dialog>
+
+<dialog id="dlgTerms"><form method="dialog">
+  <div class="hd">EVREN kullanım şartları onaylı değil</div>
+  <div class="bd">
+    <div class="warnbox"><b id="trLabel"></b> için EVREN LLM kullanım şartları (<span id="trVer"></span>) henüz kabul edilmemiş. Kabul edilmezse istekler <code>403 terms_not_accepted</code> ile döner. <b>Sözleşmeyi kabul edeyim mi?</b> Başkasının hesabıysa onun adına kabul etmiş olursun.</div>
+    <pre id="trText" style="max-height:340px;overflow:auto"></pre>
+  </div>
+  <div class="ft"><button>Şimdi değil</button><button type="button" class="pri" id="trAccept">Okudum, kabul ediyorum</button></div>
 </form></dialog>
 
 <div class="toast" id="toast"></div>
@@ -149,7 +176,7 @@ async function load(){
   [META,USERS]=await Promise.all([api('/api/meta'),api('/api/users')]);
   $('#actor').textContent=META.actor;
   const kp=$('#keyPill');kp.textContent=META.evren_key_set?'EVREN anahtarı bağlı':'EVREN anahtarı eksik';kp.className='pill '+(META.evren_key_set?'ok':'bad');
-  renderCards();renderUsers();renderRecent();
+  renderDefaultKey();renderCards();renderUsers();renderRecent();
   const [usage,audit]=await Promise.all([api('/api/usage?days=14'),api('/api/audit')]);
   renderChart(usage);renderAudit(audit);
   const [st,ev]=await Promise.all([api('/api/settings'),api('/api/mood')]);
@@ -187,13 +214,14 @@ function renderCards(){
 function tags(v,all){if(!v||v==='*')return'<span class="tag">hepsi</span>';return v.split(',').map(x=>`<span class="tag">${esc(x)}</span>`).join('')}
 function renderUsers(){
   const tb=$('#users tbody');
-  if(!USERS.length){tb.innerHTML='<tr><td colspan="10" class="muted" style="padding:22px">Henüz kişi yok. “+ Yeni kişi” ile ilk token’ı oluştur.</td></tr>';return}
+  if(!USERS.length){tb.innerHTML='<tr><td colspan="11" class="muted" style="padding:22px">Henüz kişi yok. “+ Yeni kişi” ile ilk token’ı oluştur.</td></tr>';return}
   tb.innerHTML=USERS.map(u=>{
     const pct=u.daily_tokens?Math.min(100,u.today_tokens/u.daily_tokens*100):0;
     return `<tr>
     <td><b>${esc(u.name)}</b><div class="muted">${esc(u.note)}</div></td>
     <td class="${u.active?'on':'off'}">${u.active?'aktif':'kapalı'}</td>
     <td>${kind(u)}</td>
+    <td>${u.has_evren_key?`<span class="on">kendi</span><div class="muted mono">${esc(u.evren_key_hint)}</div>`:(u.require_own_key?'<span class="off">kendi anahtarı zorunlu</span>':'<span class="muted">varsayılan</span>')}</td>
     <td><code>${esc(u.token_hint)}</code></td>
     <td>${esc(u.max_profile)}</td>
     <td>${tags(u.allowed_squads)}</td>
@@ -246,6 +274,7 @@ function fillForm(u){
   const md=!u||u.allowed_models==='*'?new Set():new Set(u.allowed_models.split(','));
   chips($('#f_squads'),META.squads,sq,'sq');chips($('#f_models'),META.models,md,'md');
   $('#f_activeRow').style.display=u?'':'none';$('#f_active').checked=u?!!u.active:true;$('#f_exempt').checked=u?!!u.mood_exempt:false;
+  $('#f_key').value='';$('#f_keyClear').checked=false;$('#f_keyClearRow').style.display=u&&u.has_evren_key?'':'none';$('#f_requireOwn').checked=u?!!u.require_own_key:false;
 }
 function formData(){
   const sq=[...document.querySelectorAll('input[name=sq]:checked')].map(i=>i.value);
@@ -253,18 +282,46 @@ function formData(){
   return {name:$('#f_name').value.trim(),note:$('#f_note').value.trim(),max_profile:$('#f_profile').value,
     daily_tokens:parseInt($('#f_daily').value||'0',10),
     allowed_squads:sq.length===META.squads.length?'*':sq.join(','),allowed_models:md.length?md.join(','):'*',
-    active:$('#f_active').checked?1:0,mood_exempt:$('#f_exempt').checked?1:0};
+    active:$('#f_active').checked?1:0,mood_exempt:$('#f_exempt').checked?1:0,require_own_key:$('#f_requireOwn').checked?1:0};
 }
 function openCreate(){editing=null;$('#dlgTitle').textContent='Yeni kişi';fillForm(null);dlgUser.showModal()}
 function openEdit(id){editing=USERS.find(u=>u.id===id);$('#dlgTitle').textContent='Düzenle: '+editing.name;fillForm(editing);dlgUser.showModal()}
 $('#dlgSave').onclick=async()=>{
-  const d=formData();
+  const d=formData(),key=$('#f_key').value.trim(),clear=$('#f_keyClear').checked;
   try{
-    if(editing){delete d.name;await api('/api/users/'+editing.id,{method:'PATCH',body:JSON.stringify(d)});dlgUser.close();toast('Kaydedildi')}
-    else{if(!d.name)return toast('İsim gerekli');delete d.active;const r=await api('/api/users',{method:'POST',body:JSON.stringify(d)});dlgUser.close();showToken(r.user,r.token)}
+    let user,token=null;
+    if(editing){delete d.name;user=await api('/api/users/'+editing.id,{method:'PATCH',body:JSON.stringify(d)})}
+    else{if(!d.name)return toast('İsim gerekli');delete d.active;const r=await api('/api/users',{method:'POST',body:JSON.stringify(d)});user=r.user;token=r.token}
+    let terms=null;
+    if(key){const r=await api('/api/users/'+user.id+'/evren-key',{method:'PUT',body:JSON.stringify({key})});terms=r.terms}
+    else if(clear){await api('/api/users/'+user.id+'/evren-key',{method:'DELETE'})}
+    dlgUser.close();
+    if(token)showToken(user,token);else toast('Kaydedildi');
+    if(terms&&!terms.accepted)await checkTerms(String(user.id),user.name+' hesabı',false);
     load();
   }catch(e){toast(e.message)}
 };
+function renderDefaultKey(){
+  const k=META.default_key||{};
+  $('#dkInfo').innerHTML=k.set?`Bağlı: <code>${esc(k.hint)}</code> <span class="tag">${k.source==='panel'?'panelden':'.env dosyasından'}</span>`
+    :'<span class="off">Varsayılan anahtar yok.</span> Kendi anahtarı olmayan kişiler istek atamaz.';
+  $('#dkClear').style.display=k.set&&k.source==='panel'?'':'none';
+}
+async function saveDefaultKey(){
+  const key=$('#dkInput').value.trim();if(!key)return toast('Anahtar gir');
+  try{const r=await api('/api/evren-key',{method:'PUT',body:JSON.stringify({key})});$('#dkInput').value='';toast('Anahtar doğrulandı ve kaydedildi');
+    await load();if(!r.terms.accepted)await checkTerms('default','varsayılan hesap',false);}catch(e){toast(e.message)}
+}
+async function clearDefaultKey(){if(!confirm('Panelden girilen varsayılan anahtar kaldırılsın mı?'))return;await api('/api/evren-key',{method:'DELETE'});toast('Kaldırıldı');load()}
+async function checkTerms(target,label,verbose){
+  try{
+    const r=await api('/api/terms/'+target+'?text=true');
+    if(r.status.accepted){if(verbose)toast(label+': sözleşme zaten onaylı (v'+r.status.current_version+')');return}
+    $('#trLabel').textContent=label;$('#trVer').textContent='v'+r.version;$('#trText').textContent=r.text||'(metin alınamadı)';
+    $('#trAccept').onclick=async()=>{try{await api('/api/terms/'+target+'/accept',{method:'POST',body:JSON.stringify({version:r.version})});dlgTerms.close();toast(label+': sözleşme kabul edildi');load()}catch(e){toast(e.message)}};
+    dlgTerms.showModal();
+  }catch(e){toast(e.message)}
+}
 async function toggle(id,active){await api('/api/users/'+id,{method:'PATCH',body:JSON.stringify({active})});load()}
 async function rotate(id){const u=USERS.find(x=>x.id===id);if(!confirm(u.name+' için yeni token üretilsin mi? Eski token hemen geçersiz olur.'))return;
   const r=await api('/api/users/'+id+'/rotate',{method:'POST'});showToken(u,r.token);load()}

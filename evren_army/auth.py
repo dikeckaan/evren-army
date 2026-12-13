@@ -59,7 +59,8 @@ def db() -> sqlite3.Connection:
         c.executescript(SCHEMA)
         cols = {r[1] for r in c.execute("PRAGMA table_info(users)")}
         for col, ddl in (("kindness", "REAL DEFAULT 100"), ("incidents", "INTEGER DEFAULT 0"),
-                         ("mood_exempt", "INTEGER DEFAULT 0")):
+                         ("mood_exempt", "INTEGER DEFAULT 0"), ("evren_key_enc", "TEXT"),
+                         ("evren_key_hint", "TEXT"), ("require_own_key", "INTEGER DEFAULT 0")):
             if col not in cols:
                 c.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
         _local.c = c
@@ -81,6 +82,8 @@ class Principal:
     daily_tokens: int = 0
     kindness: float = 100.0
     mood_exempt: bool = False
+    evren_key: str | None = None       # person's own EVREN key (decrypted), if any
+    require_own_key: bool = False
 
     def model_ok(self, model: str) -> bool:
         return self.allowed_models is None or model in self.allowed_models
@@ -124,7 +127,8 @@ def authenticate(token: str) -> Principal | None:
     return Principal(id=row["id"], name=row["name"], max_profile=row["max_profile"],
                      allowed_models=_csv(row["allowed_models"]), allowed_squads=_csv(row["allowed_squads"]),
                      daily_tokens=row["daily_tokens"] or 0, kindness=row["kindness"] if row["kindness"] is not None else 100.0,
-                     mood_exempt=bool(row["mood_exempt"]))
+                     mood_exempt=bool(row["mood_exempt"]), evren_key=decrypt(row["evren_key_enc"]),
+                     require_own_key=bool(row["require_own_key"]))
 
 
 def token_from_headers(headers) -> str:
@@ -174,7 +178,8 @@ def rotate_token(actor: str, uid: int) -> str:
     return tok
 
 
-EDITABLE = {"note", "active", "max_profile", "allowed_models", "allowed_squads", "daily_tokens", "mood_exempt"}
+EDITABLE = {"note", "active", "max_profile", "allowed_models", "allowed_squads", "daily_tokens", "mood_exempt",
+            "require_own_key"}
 
 
 def update_user(actor: str, uid: int, fields: dict) -> dict:
@@ -207,6 +212,7 @@ def get_user_by_name(name: str) -> dict:
 def _public(r) -> dict:
     d = dict(r)
     d.pop("token_hash", None)
+    d["has_evren_key"] = bool(d.pop("evren_key_enc", None))
     return d
 
 
@@ -272,3 +278,92 @@ def mood_events(limit: int = 50) -> list[dict]:
 def reset_kindness(actor: str, uid: int) -> None:
     db().execute("UPDATE users SET kindness=100, incidents=0 WHERE id=?", (uid,))
     audit(actor, "reset_kindness", get_user(uid)["name"])
+
+
+# ------------------------------------------------------------------ EVREN keys (encrypted at rest)
+
+def _fernet():
+    from cryptography.fernet import Fernet
+    import base64
+    secret = os.environ.get("EVREN_ARMY_SECRET") or config.ARMY_TOKEN
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(b"evren-army-v1:" + secret.encode()).digest()))
+
+
+def encrypt(v: str) -> str:
+    return _fernet().encrypt(v.encode()).decode()
+
+
+def decrypt(v: str | None) -> str | None:
+    if not v:
+        return None
+    try:
+        return _fernet().decrypt(v.encode()).decode()
+    except Exception:
+        return None
+
+
+def key_hint(k: str) -> str:
+    return k[:14] + "…" + k[-4:]
+
+
+def set_user_evren_key(actor: str, uid: int, key: str | None) -> dict:
+    if key:
+        db().execute("UPDATE users SET evren_key_enc=?, evren_key_hint=? WHERE id=?", (encrypt(key), key_hint(key), uid))
+    else:
+        db().execute("UPDATE users SET evren_key_enc=NULL, evren_key_hint=NULL WHERE id=?", (uid,))
+    audit(actor, "evren_key_set" if key else "evren_key_clear", get_user(uid)["name"])
+    return get_user(uid)
+
+
+def user_evren_key(uid: int) -> str | None:
+    r = db().execute("SELECT evren_key_enc FROM users WHERE id=?", (uid,)).fetchone()
+    return decrypt(r["evren_key_enc"]) if r else None
+
+
+_default_cache: tuple[float, str | None] = (0.0, None)
+
+
+def default_evren_key() -> tuple[str | None, str]:
+    """Panel-set default key wins over .env. Cached 5s (router hot path)."""
+    global _default_cache
+    now = time.time()
+    if now - _default_cache[0] > 5:
+        r = db().execute("SELECT v FROM settings WHERE k='default_evren_key_enc'").fetchone()
+        _default_cache = (now, decrypt(r["v"]) if r else None)
+    if _default_cache[1]:
+        return _default_cache[1], "panel"
+    return (config.EVREN_API_KEY or None), ".env"
+
+
+def set_default_evren_key(actor: str, key: str | None) -> None:
+    global _default_cache
+    if key:
+        for k, v in (("default_evren_key_enc", encrypt(key)), ("default_evren_key_hint", key_hint(key))):
+            db().execute("INSERT INTO settings(k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v))
+    else:
+        db().execute("DELETE FROM settings WHERE k IN ('default_evren_key_enc', 'default_evren_key_hint')")
+    _default_cache = (0.0, None)
+    audit(actor, "default_key_set" if key else "default_key_clear", "varsayılan")
+
+
+def default_key_info() -> dict:
+    key, src = default_evren_key()
+    if not key:
+        return {"set": False, "source": None, "hint": None}
+    return {"set": True, "source": src, "hint": key_hint(key)}
+
+
+class NoEvrenKey(Exception):
+    pass
+
+
+def evren_key_for(who: "Principal") -> tuple[str, str]:
+    """Which EVREN key this person's requests go out with: (key, 'own'|'panel'|'.env')."""
+    if who.evren_key:
+        return who.evren_key, "own"
+    if who.require_own_key:
+        raise NoEvrenKey("Bu kişi için kendi EVREN anahtarı zorunlu ama tanımlı değil")
+    key, src = default_evren_key()
+    if not key:
+        raise NoEvrenKey("Sunucuda EVREN anahtarı tanımlı değil")
+    return key, src
