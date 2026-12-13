@@ -41,7 +41,8 @@ def upstream_headers(req: Request | None = None, json_body: bool = False) -> dic
     h = {}
     if req is not None:
         h = {k: v for k, v in req.headers.items() if k.lower() not in HOP}
-    h["Authorization"] = f"Bearer {config.EVREN_API_KEY}"
+    if config.EVREN_API_KEY:
+        h["Authorization"] = f"Bearer {config.EVREN_API_KEY}"
     if json_body:
         h["content-type"] = "application/json"
     return h
@@ -216,13 +217,37 @@ async def stats():
 
 @app.get("/v1/models")
 async def models(request: Request):
-    r = await client.get("/models", headers=upstream_headers())
-    data = r.json() if r.status_code == 200 else {"object": "list", "data": []}
-    virt = [{"id": k, "object": "model", "owned_by": "evren-army", "task": "chat",
-             "modalities": ["text", "image", "video"], "description": f"hybrid router ({v})"}
-            for k, v in config.VIRTUAL_MODELS.items()]
+    data = {"object": "list", "data": []}
+    try:
+        r = await client.get("/models", headers=upstream_headers())
+        if r.status_code == 200:
+            data = r.json()
+    except httpx.HTTPError as e:
+        log.warning("upstream /models failed: %s", e)
+    virt = [virtual_card(k) for k in config.VIRTUAL_MODELS]
     data["data"] = virt + data.get("data", [])
     return data
+
+
+def virtual_card(name: str) -> dict:
+    """Model card for a virtual router model, shaped like EVREN's /v1/models/{id}.
+    context_length is the smallest window the router may pick for a text request, so
+    clients (claude-qwen, Claude Code compaction) never overflow; longer inputs are
+    routed to the 1M model automatically anyway."""
+    return {"id": name, "object": "model", "owned_by": "evren-army", "task": "chat",
+            "modalities": ["text", "image", "video"], "pricing": None,
+            "context_length": min(v["ctx"] for v in policy.FLEET.values()),
+            "default_max_output_tokens": 16384,
+            "capabilities": {"tools": True, "thinking": True, "vision": True, "response_format": True,
+                             "stop": True, "seed": False, "top_k": False, "reasoning_effort": False},
+            "description": f"hybrid router ({config.VIRTUAL_MODELS[name]})"}
+
+
+@app.get("/v1/models/{model}")
+async def model_card(model: str, request: Request):
+    if model in config.VIRTUAL_MODELS:
+        return virtual_card(model)
+    return await _proxy(request, f"/models/{model}")
 
 
 async def _proxy(request: Request, upstream_path: str):

@@ -151,6 +151,21 @@ CLAUDE_CODE_SUBAGENT_MODEL=evren-router \
 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 claude
 ```
 
+### claude-qwen ile (önerilen)
+
+[claude-qwen](https://github.com/dikeckaan/claude-qwen), Claude Code'u istediğin backend ile açan bir başlatıcı. Normal `claude` komutuna dokunmaz. Router'ı backend olarak eklemek için `~/.config/claude-qwen/providers.conf` dosyasına tek satır yazman yeterli:
+
+```
+evren-army    https://evren-router.<alan-adın>    env:EVREN_ARMY_TOKEN
+```
+
+`claude-qwen` çalıştırıp `evren-army` seçtiğinde menüde `evren-router`, `-economy` ve `-quality` sanal modelleri, filodaki gerçek modellerle birlikte görünür. Oturum içinde `/model evren-router-quality` gibi komutlarla aralarında geçiş yapabilirsin.
+
+Gateway'in kendi `auto` kipiyle farkı şu:
+- `auto` 32K bağlamla sınırlı. `evren-router` en küçük hedef pencere olan 256K'yı bildirir; daha uzun girdileri zaten 1M pencereli modele yönlendirir.
+- Seçimi görev türüne ve zorluğa göre yapar.
+- Model doluysa yedeğe geçer.
+
 ### Codex CLI (`~/.codex/config.toml`)
 
 ```toml
