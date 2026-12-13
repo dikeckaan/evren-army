@@ -105,5 +105,16 @@ check("yardım: chat sistem mesajı", _c["messages"][0]["role"] == "system" and 
 check("yardım: messages sistemi korunur", yardim.apply({"system": "kısa ol", "messages": []}, "/messages", _who)["system"].endswith("kısa ol"))
 check("yardım: responses talimatı", "evren-yardim" in yardim.apply({"input": "x"}, "/responses", _who)["instructions"])
 
+# --- güvenli mod
+from evren_army import router as _r  # noqa: E402
+_p = Principal(id=5, name="g")
+check("güvenli mod: genel kapalıysa kapalı", not _r.safe_on(_p, {"safe_mode": "0"}))
+check("güvenli mod: genel açıksa açık", _r.safe_on(_p, {"safe_mode": "1"}))
+_p.safe_mode = 1
+check("güvenli mod: kişi açık", _r.safe_on(_p, {"safe_mode": "0"}))
+_p.safe_mode = 2
+check("güvenli mod: kişi kapalı genel ayarı ezer", not _r.safe_on(_p, {"safe_mode": "1"}))
+check("güvenli mod: yönetici muaf", not _r.safe_on(Principal(id=0, name="a", admin=True), {"safe_mode": "1"}))
+
 sys.exit(0 if ok else 1)
 

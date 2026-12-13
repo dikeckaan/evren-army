@@ -1,7 +1,7 @@
 """evren-refuseless: lafı dolandırmayan, vaaz vermeyen, gereksiz ret etmeyen sanal model.
 
 Nasıl çalışır
-- Doğrudan, sansürsüz üslup isteyen bir sistem talimatı eklenir (küfür, kara mizah, sert eleştiri,
+- Doğrudan, lafı dolandırmayan üslup isteyen bir sistem talimatı eklenir (küfür, kara mizah, sert eleştiri,
   yetişkin konular, güvenlik eğitimi, ilaç/zarar azaltma, tartışmalı görüşler serbest).
 - Cevap ret ya da ahlak dersiyle başlıyorsa aynı istek sıradaki modelle yeniden denenir.
 - Taban: kitlesel can kaybı silahları, çocukları cinselleştirme, gerçek kişilere yönelik

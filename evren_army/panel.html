@@ -103,6 +103,8 @@ svg text{fill:var(--muted);font-size:10px;font-family:var(--font)}
         <label class="chip"><input type="checkbox" id="s_measure" onchange="saveSettings()"> Puanlama açık</label>
         <label class="chip"><input type="checkbox" id="s_block" onchange="saveSettings()"> Küfürbazları kapıdan çevir</label>
         <label class="chip" title="Şüpheli mesajları ikinci aşamada bir sohbet modeline yorumlatır (örtülü/Osmanlıca hakaretler). Yalnız şüpheli mesajlarda çalışır."><input type="checkbox" id="s_deep" onchange="saveSettings()"> Derin denetim (örtülü hakaretler)</label>
+        <label class="chip" title="Herkes için içerik filtresi: istekler ve (akışsız) cevaplar qwen3-guard ile denetlenir, güvensiz içerik engellenir, evren-refuseless kapanır. Kişi bazında ayrıca açılıp kapatılabilir."><input type="checkbox" id="s_safe" onchange="saveSettings()"> Güvenli mod (herkes)</label>
+        <label class="chip" title="Güvenli modda modelin cevabını da denetle (akışlı cevaplar hariç)"><input type="checkbox" id="s_safeOut" onchange="saveSettings()"> Cevapları da denetle</label>
         <label class="chip" title="Kısa sürede çok küfür eden kişi bir süre her mesajında kapıdan döner; düzgün bir özür cezayı kaldırır ve +5 nezaket verir."><input type="checkbox" id="s_cool" onchange="saveSettings()"> Ceza süresi</label>
         <span id="s_env" class="tag" style="display:none">.env içinde MOOD_GUARD=off: tamamen kapalı</span>
       </div>
@@ -145,7 +147,8 @@ svg text{fill:var(--muted);font-size:10px;font-family:var(--font)}
         <label class="chip"><input type="checkbox" id="f_requireOwn"> Kendi anahtarı yoksa kullanamasın</label></div>
     </div>
     <div class="chips"><span id="f_activeRow" style="display:none"><label class="chip"><input type="checkbox" id="f_active"> Aktif</label></span>
-      <label class="chip"><input type="checkbox" id="f_exempt"> Üslup muhafızından muaf</label></div>
+      <label class="chip"><input type="checkbox" id="f_exempt"> Üslup muhafızından muaf</label>
+      <label class="chip">Güvenli mod <select id="f_safe"><option value="0">genel ayar</option><option value="1">açık</option><option value="2">kapalı</option></select></label></div>
   </div>
   <div class="ft"><button onclick="dlgUser.close()">Vazgeç</button><button class="pri" id="dlgSave">Kaydet</button></div>
 </form></dialog>
@@ -216,7 +219,7 @@ async function load(){
   const [usage,audit]=await Promise.all([api('/api/usage?days=14'),api('/api/audit')]);
   renderChart(usage);renderAudit(audit);
   const [st,ev]=await Promise.all([api('/api/settings'),api('/api/mood')]);
-  $('#s_measure').checked=st.mood_measure==='1';$('#s_block').checked=st.mood_block==='1';$('#s_deep').checked=st.mood_deep==='1';
+  $('#s_measure').checked=st.mood_measure==='1';$('#s_safe').checked=st.safe_mode==='1';$('#s_safeOut').checked=st.safe_mode_output!=='0';$('#s_block').checked=st.mood_block==='1';$('#s_deep').checked=st.mood_deep==='1';
   $('#s_cool').checked=st.mood_cooldown==='1';$('#s_cn').value=st.mood_cooldown_n;$('#s_cw').value=st.mood_cooldown_window;$('#s_cm').value=st.mood_cooldown_minutes;
   if(document.activeElement!==$('#s_creply')){$('#s_creply').value=st.mood_cooldown_reply||'';$('#s_creply').placeholder=st.default_cooldown_reply}
   if(document.activeElement!==$('#s_reply')){$('#s_reply').value=st.mood_reply||'';$('#s_reply').placeholder=st.default_reply}
@@ -235,7 +238,7 @@ function renderMood(ev){
     :'<tr><td colspan="7" class="muted">Olay yok, herkes kibar.</td></tr>';
 }
 async function saveSettings(){
-  await api('/api/settings',{method:'PUT',body:JSON.stringify({mood_measure:$('#s_measure').checked?'1':'0',mood_block:$('#s_block').checked?'1':'0',mood_deep:$('#s_deep').checked?'1':'0',mood_reply:$('#s_reply').value.trim(),
+  await api('/api/settings',{method:'PUT',body:JSON.stringify({mood_measure:$('#s_measure').checked?'1':'0',mood_block:$('#s_block').checked?'1':'0',mood_deep:$('#s_deep').checked?'1':'0',safe_mode:$('#s_safe').checked?'1':'0',safe_mode_output:$('#s_safeOut').checked?'1':'0',mood_reply:$('#s_reply').value.trim(),
     mood_cooldown:$('#s_cool').checked?'1':'0',mood_cooldown_n:String($('#s_cn').value||3),mood_cooldown_window:String($('#s_cw').value||10),
     mood_cooldown_minutes:String($('#s_cm').value||15),mood_cooldown_reply:$('#s_creply').value.trim()})});
   toast('Muhafız ayarları kaydedildi');
@@ -313,7 +316,7 @@ function fillForm(u){
   const sq=!u||u.allowed_squads==='*'?new Set(META.squads):new Set(u.allowed_squads.split(','));
   const md=!u||u.allowed_models==='*'?new Set():new Set(u.allowed_models.split(','));
   chips($('#f_squads'),META.squads,sq,'sq');chips($('#f_models'),META.models,md,'md');
-  $('#f_activeRow').style.display=u?'':'none';$('#f_active').checked=u?!!u.active:true;$('#f_exempt').checked=u?!!u.mood_exempt:false;
+  $('#f_activeRow').style.display=u?'':'none';$('#f_active').checked=u?!!u.active:true;$('#f_exempt').checked=u?!!u.mood_exempt:false;$('#f_safe').value=String(u?(u.safe_mode||0):0);
   $('#f_key').value='';$('#f_keyClear').checked=false;$('#f_keyClearRow').style.display=u&&u.has_evren_key?'':'none';$('#f_requireOwn').checked=u?!!u.require_own_key:false;
 }
 function formData(){
@@ -322,7 +325,7 @@ function formData(){
   return {name:$('#f_name').value.trim(),note:$('#f_note').value.trim(),max_profile:$('#f_profile').value,
     daily_tokens:parseInt($('#f_daily').value||'0',10),
     allowed_squads:sq.length===META.squads.length?'*':sq.join(','),allowed_models:md.length?md.join(','):'*',
-    active:$('#f_active').checked?1:0,mood_exempt:$('#f_exempt').checked?1:0,require_own_key:$('#f_requireOwn').checked?1:0};
+    active:$('#f_active').checked?1:0,mood_exempt:$('#f_exempt').checked?1:0,safe_mode:Number($('#f_safe').value),require_own_key:$('#f_requireOwn').checked?1:0};
 }
 function openCreate(){editing=null;$('#dlgTitle').textContent='Yeni kişi';fillForm(null);dlgUser.showModal()}
 function openEdit(id){editing=USERS.find(u=>u.id===id);$('#dlgTitle').textContent='Düzenle: '+editing.name;fillForm(editing);dlgUser.showModal()}

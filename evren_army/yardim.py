@@ -45,7 +45,7 @@ FAQ = """## Sık sorulanlar ve hata kodları
   yine gelir; altyazıyı/dökümü yapıştır ya da video/ses dosyasını ver. Yönetici YOUTUBE_API_KEY eklerse
   yorumlar ve meta her videoda gelir.
 - Sanal modeller: evren-router (dengeli), evren-router-economy (ucuz/hızlı), evren-router-quality (en iyi),
-  evren-refuseless (sansürsüz, doğrudan), evren-yardim (bu yardım modu). Hepsi /v1/models listesinde.
+  evren-refuseless (doğrudan cevap modu; güvenli modda kapalı), evren-yardim (bu yardım modu). Hepsi /v1/models listesinde.
 - Desteklenen API biçimleri: OpenAI /v1/chat/completions, Anthropic /v1/messages, OpenAI /v1/responses;
   akış (stream) her birinde var.
 """

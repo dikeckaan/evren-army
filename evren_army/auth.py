@@ -60,7 +60,8 @@ def db() -> sqlite3.Connection:
         cols = {r[1] for r in c.execute("PRAGMA table_info(users)")}
         for col, ddl in (("kindness", "REAL DEFAULT 100"), ("incidents", "INTEGER DEFAULT 0"),
                          ("mood_exempt", "INTEGER DEFAULT 0"), ("evren_key_enc", "TEXT"),
-                         ("evren_key_hint", "TEXT"), ("require_own_key", "INTEGER DEFAULT 0")):
+                         ("evren_key_hint", "TEXT"), ("require_own_key", "INTEGER DEFAULT 0"),
+                         ("safe_mode", "INTEGER DEFAULT 0")):
             if col not in cols:
                 c.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
         _local.c = c
@@ -84,6 +85,7 @@ class Principal:
     mood_exempt: bool = False
     evren_key: str | None = None       # person's own EVREN key (decrypted), if any
     require_own_key: bool = False
+    safe_mode: int = 0                 # 0 = genel ayar, 1 = açık, 2 = kapalı
 
     def model_ok(self, model: str) -> bool:
         return self.allowed_models is None or model in self.allowed_models
@@ -128,7 +130,7 @@ def authenticate(token: str) -> Principal | None:
                      allowed_models=_csv(row["allowed_models"]), allowed_squads=_csv(row["allowed_squads"]),
                      daily_tokens=row["daily_tokens"] or 0, kindness=row["kindness"] if row["kindness"] is not None else 100.0,
                      mood_exempt=bool(row["mood_exempt"]), evren_key=decrypt(row["evren_key_enc"]),
-                     require_own_key=bool(row["require_own_key"]))
+                     require_own_key=bool(row["require_own_key"]), safe_mode=int(row["safe_mode"] or 0))
 
 
 def token_from_headers(headers) -> str:
@@ -179,7 +181,7 @@ def rotate_token(actor: str, uid: int) -> str:
 
 
 EDITABLE = {"note", "active", "max_profile", "allowed_models", "allowed_squads", "daily_tokens", "mood_exempt",
-            "require_own_key"}
+            "require_own_key", "safe_mode"}
 
 
 def update_user(actor: str, uid: int, fields: dict) -> dict:
@@ -241,7 +243,9 @@ def audit_log(limit: int = 50) -> list[dict]:
 SETTING_DEFAULTS = {"mood_measure": "1", "mood_block": "1", "mood_deep": "1", "mood_reply": "",
                     # ceza süresi: pencere içinde N engel -> M dakika her mesaj kapıdan döner (özür affettirir)
                     "mood_cooldown": "1", "mood_cooldown_n": "3", "mood_cooldown_window": "10",
-                    "mood_cooldown_minutes": "15", "mood_cooldown_reply": ""}
+                    "mood_cooldown_minutes": "15", "mood_cooldown_reply": "",
+                    # güvenli mod: qwen3-guard ile istek ve cevap içerik filtresi (kişi bazında açılıp kapatılabilir)
+                    "safe_mode": "0", "safe_mode_output": "1", "safe_mode_reply": ""}
 
 
 def get_settings() -> dict:

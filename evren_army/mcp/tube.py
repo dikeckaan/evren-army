@@ -513,8 +513,15 @@ async def _llm(system: str, user: Any, uncensored: bool, max_tokens: int = 6000,
     headers = {"X-Router-Profile": profile} if profile and not uncensored else {}
     headers["X-Router-Candidate-Timeout"] = os.environ.get("TUBE_CANDIDATE_TIMEOUT", "90")
     msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-    data, h = await post_json("/chat/completions", {"model": model, "max_tokens": max_tokens, "thinking": False,
-                                                    "messages": msgs}, headers=headers)
+    try:
+        data, h = await post_json("/chat/completions", {"model": model, "max_tokens": max_tokens, "thinking": False,
+                                                        "messages": msgs}, headers=headers)
+    except EvrenError as e:
+        if "army_safe_mode" not in str(e):
+            raise
+        model = "evren-router"  # güvenli moddaki hesap: normal yönlendirmeye düş
+        data, h = await post_json("/chat/completions", {"model": model, "max_tokens": max_tokens, "thinking": False,
+                                                        "messages": msgs}, headers=headers)
     text, used = message_text(data).strip(), h.get("x-router-model") or data.get("model", model)
     if not text:
         alt = "deepseek-v4.1-flash" if used != "deepseek-v4.1-flash" else "qwen3.8-flash-next"

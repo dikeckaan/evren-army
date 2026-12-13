@@ -400,6 +400,56 @@ async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan
     raise HTTPException(502, "all upstream candidates failed")
 
 
+# ------------------------------------------------------------------ güvenli mod (içerik filtresi)
+
+SAFE_REPLY = ("Bu istek güvenli mod içerik politikasına takıldı ({cat}). Yöneticiniz bu hesap için içerik "
+              "filtresini açmış; isteği farklı ifade edebilir ya da yöneticinize başvurabilirsiniz.")
+SAFE_OUT_REPLY = "Modelin cevabı güvenli mod içerik politikasına takıldığı için gösterilmiyor ({cat})."
+
+
+def safe_on(who, st: dict) -> bool:
+    if who.admin:
+        return False
+    return who.safe_mode == 1 or (who.safe_mode == 0 and st.get("safe_mode") == "1")
+
+
+async def guard_check(request: Request, text: str) -> tuple[bool, str]:
+    """qwen3-guard-4b ile denetim. (flagged, kategori). Hata olursa engellemez (fail-open, loglanır)."""
+    try:
+        r = await client.post("/moderations", json={"input": text[-8000:]},
+                              headers=upstream_headers(key=getattr(request.state, "evren_key", None)), timeout=15)
+        r.raise_for_status()
+        res = r.json()["results"][0]
+        cats = res.get("evren", {}).get("guard_categories") or [k for k, v in res.get("categories", {}).items() if v]
+        return bool(res.get("flagged")), ", ".join(cats) or "güvensiz"
+    except Exception as e:
+        log.warning("guard check failed: %s", e)
+        return False, ""
+
+
+def safe_block_response(path: str, body: dict, reply: str, reason: str) -> Response:
+    data, ctype = mood.canned(path, bool(body.get("stream")), reply)
+    return Response(data, status_code=200, media_type=ctype,
+                    headers={"X-Router-Model": "evren-army-guvenli-mod", "X-Router-Reason": reason})
+
+
+async def safe_routed(request: Request, path: str, body: dict, plan: policy.Plan, prof: str, st: dict):
+    """routed_call + (açıksa) akışsız cevabın denetimi."""
+    resp = await routed_call(request, path, body, plan, prof)
+    if body.get("stream") or st.get("safe_mode_output", "1") != "1" or resp.status_code != 200:
+        return resp
+    try:
+        text = refuseless.output_text(json.loads(resp.body))
+    except Exception:
+        return resp
+    if text:
+        flagged, cat = await guard_check(request, text)
+        if flagged:
+            log.info("safe-mode: cevap engellendi user=%s cat=%s", request.state.who.name, cat)
+            return safe_block_response(path, body, SAFE_OUT_REPLY.format(cat=cat), "safe-mode-output")
+    return resp
+
+
 def profile_for(request: Request, model: str) -> str | None:
     if model not in config.VIRTUAL_MODELS:
         return None
@@ -524,7 +574,7 @@ def virtual_card(name: str) -> dict:
 
 
 VIRTUAL_DESC = {
-    refuseless.MODEL: "doğrudan, sansürsüz cevap modu (ret/vaaz algılanırsa başka modelle yeniden dener)",
+    refuseless.MODEL: "doğrudan cevap modu: gereksiz ret ve vaaz yerine konuya girer",
     yardim.MODEL: "yardım masası: EVREN ordusu nasıl kullanılır (bağlanma, modeller, araçlar, hatalar, kendi izinlerin)",
 }
 
@@ -554,28 +604,42 @@ async def _proxy(request: Request, upstream_path: str):
         blocked = await mood_gate(request, upstream_path.rstrip("/"), body)
         if blocked is not None:
             return blocked
+        st = await asyncio.to_thread(army_auth.get_settings)
+        safe = safe_on(who, st)
+        if safe:
+            if refuseless.is_refuseless(model):
+                return err(403, "army_safe_mode", "bu hesapta güvenli mod açık; evren-refuseless kullanılamaz")
+            text = mood.human_text(body)
+            if len(text) >= 2:
+                flagged, cat = await guard_check(request, text)
+                if flagged:
+                    log.info("safe-mode: istek engellendi user=%s cat=%s", who.name, cat)
+                    reply = (st.get("safe_mode_reply") or SAFE_REPLY).replace("{cat}", cat)
+                    return safe_block_response(upstream_path.rstrip("/"), body, reply, "safe-mode")
+        call = (lambda pl, pr: safe_routed(request, upstream_path, body, pl, pr, st)) if safe else \
+               (lambda pl, pr: routed_call(request, upstream_path, body, pl, pr))
         if refuseless.is_refuseless(model):
             if not who.model_ok(refuseless.MODEL):
                 return err(403, "army_model_forbidden", "evren-refuseless moduna yetkin yok")
             plan = refuseless_plan(body, upstream_path, who)
             if not plan.candidates:
                 return err(403, "army_model_forbidden", "refuseless'ın kullanabileceği modellerin hiçbirine yetkin yok")
-            return await routed_call(request, upstream_path, body, plan, "refuseless")
+            return await call(plan, "refuseless")
         if yardim.is_yardim(model):
             plan = policy.Plan([c for c in order_candidates(list(yardim.LADDER)) if who.model_ok(c)], "yardim masasi",
                                {"timeout": yardim.TIMEOUT})
             if not plan.candidates:
                 return err(403, "army_model_forbidden", "yardım modunun kullanabileceği modellerin hiçbirine yetkin yok")
-            return await routed_call(request, upstream_path, body, plan, "yardim")
+            return await call(plan, "yardim")
         prof = profile_for(request, model or "")
         if prof:
             plan = await policy.make_plan(body, upstream_path, prof, systemone_for(request))
             plan.candidates = [c for c in plan.candidates if who.model_ok(c)]
             if not plan.candidates:
                 return err(403, "army_model_forbidden", "router'ın seçebileceği modellerin hiçbirine yetkin yok")
-            return await routed_call(request, upstream_path, body, plan, prof)
+            return await call(plan, prof)
         plan = policy.Plan([model], "explicit model")
-        return await routed_call(request, upstream_path, body, plan, "explicit")
+        return await call(plan, "explicit")
     req = client.build_request(request.method, upstream_path, content=raw,
                                params=request.query_params, headers=upstream_headers(request))
     r = await client.send(req, stream=True)
