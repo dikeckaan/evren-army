@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
+import re
 import json
 import logging
 import os
@@ -19,7 +19,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import config, policy
+from . import auth as army_auth, config, policy
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("router")
@@ -92,11 +92,60 @@ async def refresh_fleet():
 async def auth(request: Request, call_next):
     if request.url.path in ("/health",):
         return await call_next(request)
-    tok = request.headers.get("authorization", "").removeprefix("Bearer ").strip() \
-        or request.headers.get("x-api-key", "").strip()
-    if not hmac.compare_digest(tok.encode(), config.ARMY_TOKEN.encode()):
-        return JSONResponse({"error": {"message": "invalid army token", "code": "unauthorized"}}, 401)
+    who = await asyncio.to_thread(army_auth.authenticate, army_auth.token_from_headers(request.headers))
+    if who is None:
+        return JSONResponse({"error": {"message": "geçersiz ya da devre dışı ordu token'ı", "code": "unauthorized"}}, 401)
+    if request.url.path.startswith("/router/stats") and not who.admin:
+        return err(403, "forbidden", "yalnız yönetici")
+    if who.daily_tokens and request.method == "POST":
+        used = await asyncio.to_thread(who.tokens_today)
+        if used >= who.daily_tokens:
+            return err(429, "army_daily_limit", f"kişisel günlük token limitin doldu ({used}/{who.daily_tokens})")
+    request.state.who = who
     return await call_next(request)
+
+
+def err(status: int, code: str, msg: str) -> JSONResponse:
+    return JSONResponse({"error": {"message": msg, "code": code, "type": "evren_army"}}, status)
+
+
+def usage_of(obj) -> tuple[int, int]:
+    if not isinstance(obj, dict):
+        return 0, 0
+    u = obj.get("usage") or (obj.get("message") or {}).get("usage") or (obj.get("response") or {}).get("usage") or {}
+    if not isinstance(u, dict):
+        return 0, 0
+    i = u.get("prompt_tokens") or u.get("input_tokens") or 0
+    o = u.get("completion_tokens") or u.get("output_tokens") or 0
+    if not o and not i:
+        i = u.get("total_tokens") or 0
+    return int(i or 0), int(o or 0)
+
+
+class StreamUsage:
+    """Picks usage numbers out of SSE frames (OpenAI chat, Responses, Anthropic)."""
+    def __init__(self):
+        self.buf, self.i, self.o = b"", 0, 0
+
+    def feed(self, chunk: bytes):
+        self.buf += chunk
+        *lines, self.buf = self.buf.split(b"\n")
+        for ln in lines:
+            if ln.startswith(b"data:") and b'"usage"' in ln:
+                try:
+                    i, o = usage_of(json.loads(ln[5:]))
+                except ValueError:
+                    continue
+                self.i, self.o = max(self.i, i), max(self.o, o)
+
+
+def account(request: Request, model: str, i: int, o: int):
+    who = getattr(request.state, "who", None)
+    if who is not None:
+        try:
+            army_auth.record_usage(who.id, model, i, o)
+        except Exception as e:
+            log.warning("usage record failed: %s", e)
 
 
 @app.get("/health")
@@ -110,13 +159,13 @@ async def call_systemone(payload: dict) -> dict:
     return r.json()
 
 
-def record(plan: policy.Plan, chosen: str, tried: list[str], status: int, path: str, dt: float):
+def record(plan: policy.Plan, chosen: str, tried: list[str], status: int, path: str, dt: float, user: str = "-"):
     STATS["requests"] += 1
     STATS["routed"][chosen] += 1
     STATS["reasons"][plan.reason.split(" -> ")[0].split(" ")[0]] += 1
     if len(tried) > 1:
         STATS["fallbacks"] += 1
-    rec = {"t": round(time.time()), "path": path, "model": chosen, "tried": tried, "status": status,
+    rec = {"t": round(time.time()), "user": user, "path": path, "model": chosen, "tried": tried, "status": status,
            "reason": plan.reason, "cls": plan.classification, "features": plan.features,
            "ms": int(dt * 1000)}
     STATS["recent"].append(rec)
@@ -141,6 +190,9 @@ def _should_retry(r: httpx.Response, body_bytes: bytes | None) -> bool:
 
 async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan, profile: str):
     stream = bool(body.get("stream"))
+    who = request.state.who
+    if stream and path == "/chat/completions" and "stream_options" not in body:
+        body = {**body, "stream_options": {"include_usage": True}}
     tried: list[str] = []
     t0 = time.time()
     last: httpx.Response | None = None
@@ -168,21 +220,29 @@ async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan
             "X-Router-Reason": plan.reason.encode("ascii", "replace").decode(),
             "X-Router-Tried": ",".join(tried),
         }
-        record(plan, model, tried, r.status_code, path, time.time() - t0)
+        record(plan, model, tried, r.status_code, path, time.time() - t0, who.name)
         if stream:
-            async def gen(resp=r):
+            async def gen(resp=r, mdl=model):
+                su = StreamUsage()
                 try:
                     async for chunk in resp.aiter_raw():
+                        su.feed(chunk)
                         yield chunk
                 finally:
                     await resp.aclose()
+                    account(request, mdl, su.i, su.o)
             return StreamingResponse(gen(), status_code=r.status_code, headers=hdrs,
                                      media_type=r.headers.get("content-type", "text/event-stream"))
         data = await r.aread()
         await r.aclose()
+        try:
+            account(request, model, *usage_of(json.loads(data)))
+        except ValueError:
+            account(request, model, 0, 0)
         return Response(data, status_code=r.status_code, headers=hdrs,
                         media_type=r.headers.get("content-type", "application/json"))
-    record(plan, tried[-1] if tried else "-", tried, last.status_code if last else 502, path, time.time() - t0)
+    record(plan, tried[-1] if tried else "-", tried, last.status_code if last else 502, path,
+           time.time() - t0, who.name)
     if last is not None:
         return Response(last_bytes, status_code=last.status_code, headers=resp_headers(last)
                         | {"X-Router-Tried": ",".join(tried)}, media_type="application/json")
@@ -192,7 +252,21 @@ async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan
 def profile_for(request: Request, model: str) -> str | None:
     if model not in config.VIRTUAL_MODELS:
         return None
-    return request.headers.get("x-router-profile") or config.VIRTUAL_MODELS[model] or config.DEFAULT_PROFILE
+    prof = request.headers.get("x-router-profile") or config.VIRTUAL_MODELS[model] or config.DEFAULT_PROFILE
+    who = getattr(request.state, "who", None)
+    return who.cap_profile(prof) if who else prof
+
+
+MODEL_FIELD = re.compile(rb'name="model"\r\n\r\n([^\r]+)')
+
+
+def requested_model(raw: bytes, ctype: str, body) -> str | None:
+    if isinstance(body, dict):
+        return body.get("model")
+    if "multipart" in ctype:
+        m = MODEL_FIELD.search(raw)
+        return m.group(1).decode(errors="replace").strip() if m else None
+    return None
 
 
 ROUTABLE = {"/chat/completions", "/responses", "/messages"}
@@ -253,19 +327,26 @@ async def model_card(model: str, request: Request):
 async def _proxy(request: Request, upstream_path: str):
     raw = await request.body()
     ctype = request.headers.get("content-type", "")
+    who = request.state.who
+    body = None
     if request.method == "POST" and "json" in ctype and raw:
         try:
             body = json.loads(raw)
         except ValueError:
             body = None
-        if isinstance(body, dict) and upstream_path.rstrip("/") in ROUTABLE:
-            model = body.get("model", "")
-            prof = profile_for(request, model)
-            if prof:
-                plan = await policy.make_plan(body, upstream_path, prof, call_systemone)
-                return await routed_call(request, upstream_path, body, plan, prof)
-            plan = policy.Plan([model], "explicit model")
-            return await routed_call(request, upstream_path, body, plan, "explicit")
+    model = requested_model(raw, ctype, body) if request.method == "POST" else None
+    if model and model not in config.VIRTUAL_MODELS and not who.model_ok(model):
+        return err(403, "army_model_forbidden", f"'{model}' modeline yetkin yok")
+    if isinstance(body, dict) and upstream_path.rstrip("/") in ROUTABLE:
+        prof = profile_for(request, model or "")
+        if prof:
+            plan = await policy.make_plan(body, upstream_path, prof, call_systemone)
+            plan.candidates = [c for c in plan.candidates if who.model_ok(c)]
+            if not plan.candidates:
+                return err(403, "army_model_forbidden", "router'ın seçebileceği modellerin hiçbirine yetkin yok")
+            return await routed_call(request, upstream_path, body, plan, prof)
+        plan = policy.Plan([model], "explicit model")
+        return await routed_call(request, upstream_path, body, plan, "explicit")
     req = client.build_request(request.method, upstream_path, content=raw,
                                params=request.query_params, headers=upstream_headers(request))
     r = await client.send(req, stream=True)
@@ -281,6 +362,14 @@ async def _proxy(request: Request, upstream_path: str):
                                  media_type=r.headers["content-type"])
     data = await r.aread()
     await r.aclose()
+    if request.method == "POST" and r.status_code < 400:
+        i, o = 0, 0
+        if "json" in r.headers.get("content-type", ""):
+            try:
+                i, o = usage_of(json.loads(data))
+            except ValueError:
+                pass
+        account(request, model or upstream_path.strip("/"), i, o)
     return Response(data, status_code=r.status_code, headers=hdrs,
                     media_type=r.headers.get("content-type"))
 

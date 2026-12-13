@@ -24,3 +24,14 @@ services:
     ports: ["127.0.0.1:8791:8791"]
     depends_on: [router]
     restart: unless-stopped
+  panel:
+    image: evren-army:latest
+    container_name: evren-panel
+    command: uvicorn evren_army.panel:app --host 0.0.0.0 --port 8792
+    env_file: .env
+    environment:
+      ROUTER_URL: http://router:8790/v1
+    volumes: ["./data:/data"]
+    ports: ["127.0.0.1:8792:8792"]
+    depends_on: [router]
+    restart: unless-stopped

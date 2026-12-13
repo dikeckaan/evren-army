@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EVREN Ordusu Paneli</title>
+<style>
+:root{--bg:#0b0f17;--panel:#121826;--panel2:#182032;--line:#243049;--text:#e6ebf5;--muted:#8b97b0;
+--accent:#5eead4;--accent2:#a78bfa;--warn:#fbbf24;--bad:#f87171;--ok:#34d399;--r:10px;
+--font:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 var(--font)}
+header{display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(11,15,23,.92);backdrop-filter:blur(8px);z-index:5}
+header h1{font-size:16px;margin:0;letter-spacing:.3px}header h1 b{background:linear-gradient(90deg,var(--accent),var(--accent2));-webkit-background-clip:text;color:transparent}
+.sp{flex:1}.pill{font-size:12px;padding:3px 9px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.pill.ok{color:var(--ok);border-color:#1f5f4a}.pill.bad{color:var(--bad);border-color:#6b2a2a}
+main{max-width:1240px;margin:0 auto;padding:20px;display:grid;gap:18px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px}
+.card .k{color:var(--muted);font-size:12px}.card .v{font-size:22px;font-weight:650;margin-top:4px;font-variant-numeric:tabular-nums}
+section{background:var(--panel);border:1px solid var(--line);border-radius:var(--r)}
+section>h2{font-size:14px;margin:0;padding:12px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
+.body{padding:14px 16px}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:500;font-size:12px}tr:last-child td{border-bottom:0}
+.scroll{overflow-x:auto}
+code,.mono{font-family:var(--mono);font-size:12px}
+button,.btn{font:inherit;font-size:13px;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 11px;cursor:pointer}
+button:hover{border-color:#3a4a6b}button.pri{background:linear-gradient(90deg,#14b8a6,#8b5cf6);border:0;color:#fff;font-weight:600}
+button.danger{color:var(--bad)}button.sm{padding:3px 8px;font-size:12px}
+input,select,textarea{font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 9px;width:100%}
+label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chip{display:inline-flex;gap:5px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:3px 9px;font-size:12px;cursor:pointer;user-select:none}
+.chip input{width:auto;margin:0}
+.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);margin:1px 2px 1px 0;color:var(--muted)}
+.on{color:var(--ok)}.off{color:var(--bad)}.muted{color:var(--muted)}
+.bar{height:6px;background:var(--panel2);border-radius:99px;overflow:hidden;min-width:80px}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2))}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:0;width:min(720px,94vw)}
+dialog::backdrop{background:rgba(0,0,0,.6)}dialog .hd{padding:14px 18px;border-bottom:1px solid var(--line);font-weight:600;display:flex}dialog .bd{padding:16px 18px;display:grid;gap:12px}
+dialog .ft{padding:12px 18px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;margin:0;white-space:pre-wrap;word-break:break-all;font:12px/1.5 var(--mono);position:relative}
+.tokenbox{font:13px var(--mono);background:#06251f;border:1px solid #1f5f4a;color:#a7f3d0;padding:12px;border-radius:8px;word-break:break-all}
+.warnbox{background:#2a2108;border:1px solid #6b5313;color:#fde68a;padding:9px 12px;border-radius:8px;font-size:13px}
+svg text{fill:var(--muted);font-size:10px;font-family:var(--font)}
+.legend{display:flex;flex-wrap:wrap;gap:10px;font-size:12px;color:var(--muted);margin-top:8px}.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.toast{position:fixed;bottom:18px;right:18px;background:var(--panel2);border:1px solid var(--line);padding:10px 14px;border-radius:10px;opacity:0;transition:.2s;pointer-events:none}.toast.show{opacity:1}
+@media (max-width:640px){main{padding:12px}header{flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<header>
+  <h1><b>EVREN</b> Ordusu · Yönetim</h1>
+  <span id="keyPill" class="pill">…</span>
+  <span class="sp"></span>
+  <span id="actor" class="pill"></span>
+</header>
+<main>
+  <div class="cards" id="cards"></div>
+
+  <section>
+    <h2>Kişiler ve tokenlar <span class="sp"></span><button class="pri" onclick="openCreate()">+ Yeni kişi</button></h2>
+    <div class="scroll"><table id="users"><thead><tr>
+      <th>Kişi</th><th>Durum</th><th>Token</th><th>Profil tavanı</th><th>Birlikler</th><th>Modeller</th><th>Bugün</th><th>Son kullanım</th><th></th>
+    </tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section>
+    <h2>Kullanım (son 14 gün, token)</h2>
+    <div class="body"><div id="chart"></div><div class="legend" id="legend"></div></div>
+  </section>
+
+  <div class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(380px,1fr))">
+    <section>
+      <h2>Son router kararları</h2>
+      <div class="scroll"><table id="recent"><thead><tr><th>Zaman</th><th>Kişi</th><th>Model</th><th>Neden</th></tr></thead><tbody></tbody></table></div>
+    </section>
+    <section>
+      <h2>Denetim kaydı</h2>
+      <div class="scroll"><table id="audit"><thead><tr><th>Zaman</th><th>Yönetici</th><th>İşlem</th><th>Hedef</th></tr></thead><tbody></tbody></table></div>
+    </section>
+  </div>
+</main>
+
+<dialog id="dlgUser"><form method="dialog" onsubmit="return false">
+  <div class="hd" id="dlgTitle">Yeni kişi</div>
+  <div class="bd">
+    <div class="grid2">
+      <div><label>İsim</label><input id="f_name" maxlength="40" placeholder="ör. ahmet-mac"></div>
+      <div><label>Not</label><input id="f_note" placeholder="cihaz, ekip, amaç…"></div>
+      <div><label>Profil tavanı</label><select id="f_profile"></select></div>
+      <div><label>Günlük token limiti (0 = sınırsız)</label><input id="f_daily" type="number" min="0" step="100000" value="0"></div>
+    </div>
+    <div><label>MCP birlikleri <span class="muted">(hepsi seçiliyse /ordu da açılır)</span></label><div class="chips" id="f_squads"></div></div>
+    <div><label>Modeller <span class="muted">(hiçbiri seçili değilse hepsi serbest)</span></label><div class="chips" id="f_models"></div></div>
+    <div id="f_activeRow" style="display:none"><label class="chip" style="width:max-content"><input type="checkbox" id="f_active"> Aktif</label></div>
+  </div>
+  <div class="ft"><button onclick="dlgUser.close()">Vazgeç</button><button class="pri" id="dlgSave">Kaydet</button></div>
+</form></dialog>
+
+<dialog id="dlgToken"><form method="dialog">
+  <div class="hd">Token: <span id="tkName" style="margin-left:6px"></span></div>
+  <div class="bd">
+    <div class="warnbox">Bu token yalnız bir kez gösterilir. Sunucuda sadece özeti (hash) saklanır. Kaybolursa “Yenile” ile yenisini üret.</div>
+    <div class="tokenbox" id="tkValue"></div>
+    <div><button type="button" onclick="copy(tkValue.textContent)">Token'ı kopyala</button></div>
+    <div><label>Mac · ~/.zshrc</label><pre id="snEnv"></pre></div>
+    <div><label>Claude Code (MCP)</label><pre id="snClaude"></pre></div>
+    <div><label>claude-qwen · ~/.config/claude-qwen/providers.conf</label><pre id="snQwen"></pre></div>
+    <div><label>Codex · ~/.codex/config.toml</label><pre id="snCodex"></pre></div>
+  </div>
+  <div class="ft"><button class="pri">Kapat</button></div>
+</form></dialog>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=n=>Intl.NumberFormat('tr-TR',{notation:(n>=1e5?'compact':'standard'),maximumFractionDigits:1}).format(n||0);
+const ago=t=>{if(!t)return'—';const s=Date.now()/1000-t;return s<60?'az önce':s<3600?Math.floor(s/60)+' dk önce':s<86400?Math.floor(s/3600)+' sa önce':Math.floor(s/86400)+' gün önce'};
+const tm=t=>new Date(t*1000).toLocaleString('tr-TR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+let META={},USERS=[],editing=null;
+const PALETTE=['#5eead4','#a78bfa','#fbbf24','#60a5fa','#f472b6','#34d399','#fb923c','#c084fc','#22d3ee','#facc15'];
+
+async function api(path,opts={}){
+  const r=await fetch(path,{...opts,headers:{'content-type':'application/json','x-panel':'1',...(opts.headers||{})}});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.detail||d.error||('HTTP '+r.status));
+  return d;
+}
+function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2200)}
+function copy(s){navigator.clipboard.writeText(s).then(()=>toast('Kopyalandı'))}
+
+async function load(){
+  [META,USERS]=await Promise.all([api('/api/meta'),api('/api/users')]);
+  $('#actor').textContent=META.actor;
+  const kp=$('#keyPill');kp.textContent=META.evren_key_set?'EVREN anahtarı bağlı':'EVREN anahtarı eksik';kp.className='pill '+(META.evren_key_set?'ok':'bad');
+  renderCards();renderUsers();renderRecent();
+  const [usage,audit]=await Promise.all([api('/api/usage?days=14'),api('/api/audit')]);
+  renderChart(usage);renderAudit(audit);
+}
+
+function renderCards(){
+  const q=META.quota||{},st=META.stats||{};
+  const today=USERS.reduce((a,u)=>a+u.today_tokens,0),req=USERS.reduce((a,u)=>a+u.today_requests,0);
+  const rem=q.daily_remaining_tokens??q.remaining_tokens??q.remaining;
+  const cards=[['Kişi',USERS.length+' ('+USERS.filter(u=>u.active).length+' aktif)'],['Bugün istek',fmt(req)],['Bugün token (kişiler)',fmt(today)],
+    ['EVREN günlük kalan',rem!=null?fmt(rem):'—'],['Router isteği (oturum)',fmt(st.requests)],['Yedeğe geçiş',fmt(st.fallbacks)]];
+  $('#cards').innerHTML=cards.map(([k,v])=>`<div class="card"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`).join('');
+}
+
+function tags(v,all){if(!v||v==='*')return'<span class="tag">hepsi</span>';return v.split(',').map(x=>`<span class="tag">${esc(x)}</span>`).join('')}
+function renderUsers(){
+  const tb=$('#users tbody');
+  if(!USERS.length){tb.innerHTML='<tr><td colspan="9" class="muted" style="padding:22px">Henüz kişi yok. “+ Yeni kişi” ile ilk token’ı oluştur.</td></tr>';return}
+  tb.innerHTML=USERS.map(u=>{
+    const pct=u.daily_tokens?Math.min(100,u.today_tokens/u.daily_tokens*100):0;
+    return `<tr>
+    <td><b>${esc(u.name)}</b><div class="muted">${esc(u.note)}</div></td>
+    <td class="${u.active?'on':'off'}">${u.active?'aktif':'kapalı'}</td>
+    <td><code>${esc(u.token_hint)}</code></td>
+    <td>${esc(u.max_profile)}</td>
+    <td>${tags(u.allowed_squads)}</td>
+    <td>${tags(u.allowed_models)}</td>
+    <td>${fmt(u.today_tokens)}${u.daily_tokens?` / ${fmt(u.daily_tokens)}<div class="bar"><i style="width:${pct}%"></i></div>`:''}<div class="muted">${u.today_requests} istek</div></td>
+    <td class="muted">${ago(u.last_used_at)}</td>
+    <td style="white-space:nowrap">
+      <button class="sm" onclick="openEdit(${u.id})">Düzenle</button>
+      <button class="sm" onclick="toggle(${u.id},${u.active?0:1})">${u.active?'Durdur':'Aç'}</button>
+      <button class="sm" onclick="rotate(${u.id})">Yenile</button>
+      <button class="sm danger" onclick="del(${u.id})">Sil</button>
+    </td></tr>`}).join('');
+}
+
+function renderRecent(){
+  const rows=((META.stats||{}).recent||[]).slice().reverse();
+  $('#recent tbody').innerHTML=rows.length?rows.map(r=>`<tr><td class="muted">${tm(r.t)}</td><td>${esc(r.user||'-')}</td><td><code>${esc(r.model)}</code>${r.tried&&r.tried.length>1?` <span class="tag">${r.tried.length-1} yedek</span>`:''}</td><td class="muted">${esc(r.reason)}</td></tr>`).join('')
+    :'<tr><td colspan="4" class="muted">Henüz istek yok</td></tr>';
+}
+function renderAudit(a){
+  $('#audit tbody').innerHTML=a.length?a.map(r=>`<tr><td class="muted">${tm(r.t)}</td><td>${esc(r.actor)}</td><td>${esc(r.action)}</td><td>${esc(r.target)}</td></tr>`).join('')
+    :'<tr><td colspan="4" class="muted">Kayıt yok</td></tr>';
+}
+
+function renderChart(rows){
+  const days=[...Array(14)].map((_,i)=>{const d=new Date();d.setDate(d.getDate()-13+i);return d.toISOString().slice(0,10)});
+  const names=[...new Set(rows.map(r=>r.name))];
+  const by={};rows.forEach(r=>{by[r.day]=by[r.day]||{};by[r.day][r.name]=(by[r.day][r.name]||0)+r.in_tok+r.out_tok});
+  const max=Math.max(1,...days.map(d=>Object.values(by[d]||{}).reduce((a,b)=>a+b,0)));
+  const W=1000,H=200,pad=30,bw=(W-pad)/14*.64;
+  let svg=`<svg viewBox="0 0 ${W} ${H+24}" width="100%" role="img" aria-label="Günlük token kullanımı">`;
+  [0,.5,1].forEach(f=>{const y=H-f*(H-10);svg+=`<line x1="${pad}" x2="${W}" y1="${y}" y2="${y}" stroke="#243049"/><text x="0" y="${y+3}">${fmt(max*f)}</text>`});
+  days.forEach((d,i)=>{let y=H;const x=pad+i*(W-pad)/14+((W-pad)/14-bw)/2;
+    names.forEach((n,j)=>{const v=(by[d]||{})[n]||0;if(!v)return;const h=v/max*(H-10);y-=h;
+      svg+=`<rect x="${x}" y="${y}" width="${bw}" height="${h}" rx="3" fill="${PALETTE[j%PALETTE.length]}"><title>${esc(n)} · ${d} · ${fmt(v)} token</title></rect>`});
+    svg+=`<text x="${x+bw/2}" y="${H+16}" text-anchor="middle">${d.slice(8)}.${d.slice(5,7)}</text>`});
+  $('#chart').innerHTML=svg+'</svg>';
+  $('#legend').innerHTML=names.length?names.map((n,j)=>`<span><i style="background:${PALETTE[j%PALETTE.length]}"></i>${esc(n)}</span>`).join(''):'<span>Henüz kullanım yok</span>';
+}
+
+function chips(el,items,selected,name){
+  el.innerHTML=items.map(x=>`<label class="chip"><input type="checkbox" name="${name}" value="${esc(x)}" ${selected.has(x)?'checked':''}>${esc(x)}</label>`).join('');
+}
+function fillForm(u){
+  $('#f_name').value=u?u.name:'';$('#f_name').disabled=!!u;$('#f_note').value=u?u.note:'';
+  $('#f_profile').innerHTML=META.profiles.map(p=>`<option ${((u&&u.max_profile)||'quality')===p?'selected':''}>${p}</option>`).join('');
+  $('#f_daily').value=u?u.daily_tokens:0;
+  const sq=!u||u.allowed_squads==='*'?new Set(META.squads):new Set(u.allowed_squads.split(','));
+  const md=!u||u.allowed_models==='*'?new Set():new Set(u.allowed_models.split(','));
+  chips($('#f_squads'),META.squads,sq,'sq');chips($('#f_models'),META.models,md,'md');
+  $('#f_activeRow').style.display=u?'':'none';$('#f_active').checked=u?!!u.active:true;
+}
+function formData(){
+  const sq=[...document.querySelectorAll('input[name=sq]:checked')].map(i=>i.value);
+  const md=[...document.querySelectorAll('input[name=md]:checked')].map(i=>i.value);
+  return {name:$('#f_name').value.trim(),note:$('#f_note').value.trim(),max_profile:$('#f_profile').value,
+    daily_tokens:parseInt($('#f_daily').value||'0',10),
+    allowed_squads:sq.length===META.squads.length?'*':sq.join(','),allowed_models:md.length?md.join(','):'*',
+    active:$('#f_active').checked?1:0};
+}
+function openCreate(){editing=null;$('#dlgTitle').textContent='Yeni kişi';fillForm(null);dlgUser.showModal()}
+function openEdit(id){editing=USERS.find(u=>u.id===id);$('#dlgTitle').textContent='Düzenle: '+editing.name;fillForm(editing);dlgUser.showModal()}
+$('#dlgSave').onclick=async()=>{
+  const d=formData();
+  try{
+    if(editing){delete d.name;await api('/api/users/'+editing.id,{method:'PATCH',body:JSON.stringify(d)});dlgUser.close();toast('Kaydedildi')}
+    else{if(!d.name)return toast('İsim gerekli');delete d.active;const r=await api('/api/users',{method:'POST',body:JSON.stringify(d)});dlgUser.close();showToken(r.user,r.token)}
+    load();
+  }catch(e){toast(e.message)}
+};
+async function toggle(id,active){await api('/api/users/'+id,{method:'PATCH',body:JSON.stringify({active})});load()}
+async function rotate(id){const u=USERS.find(x=>x.id===id);if(!confirm(u.name+' için yeni token üretilsin mi? Eski token hemen geçersiz olur.'))return;
+  const r=await api('/api/users/'+id+'/rotate',{method:'POST'});showToken(u,r.token);load()}
+async function del(id){const u=USERS.find(x=>x.id===id);if(!confirm(u.name+' silinsin mi? Token hemen geçersiz olur (kullanım geçmişi kalır).'))return;
+  await api('/api/users/'+id,{method:'DELETE'});toast('Silindi');load()}
+
+function showToken(u,tok){
+  $('#tkName').textContent=u.name;
+  const squads=(!u.allowed_squads||u.allowed_squads==='*')?['ordu']:u.allowed_squads.split(',');$('#tkValue').textContent=tok;
+  const mcp=META.public_mcp,rt=META.public_router;
+  $('#snEnv').textContent=`export EVREN_ARMY_TOKEN="${tok}"`;
+  $('#snClaude').textContent=squads.map(q=>`claude mcp add --scope user --transport http evren${q==='ordu'?'':'-'+q} \\\n  ${mcp}/${q}/mcp \\\n  --header "Authorization: Bearer $EVREN_ARMY_TOKEN"`).join('\n\n');
+  $('#snQwen').textContent=`evren-army    ${rt}    env:EVREN_ARMY_TOKEN`;
+  $('#snCodex').textContent=squads.map(q=>`[mcp_servers.evren${q==='ordu'?'':'-'+q}]\nurl = "${mcp}/${q}/mcp"\nbearer_token_env_var = "EVREN_ARMY_TOKEN"`).join('\n\n')+`\n\n[model_providers.evren]\nname = "EVREN Router"\nbase_url = "${rt}/v1"\nenv_key = "EVREN_ARMY_TOKEN"\nwire_api = "responses"`;
+  dlgToken.showModal();
+}
+load().catch(e=>{document.querySelector('main').innerHTML='<section><div class="body off">'+esc(e.message)+'</div></section>'});
+setInterval(()=>{if(!document.querySelector('dialog[open]'))load().catch(()=>{})},30000);
+</script>
+</body>
+</html>

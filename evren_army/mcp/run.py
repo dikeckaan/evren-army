@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import hmac
+import anyio
 import os
 
 from mcp.server.fastmcp import FastMCP
@@ -46,20 +46,35 @@ def build(name: str, http: bool = False) -> FastMCP:
 
 def http_app():
     from starlette.applications import Starlette
-    from starlette.middleware.base import BaseHTTPMiddleware
     from starlette.responses import JSONResponse, PlainTextResponse
     from starlette.routing import Mount, Route
 
+    from .. import auth as army_auth
+    from .common import CALLER_TOKEN
+
     servers = {n: build(n, http=True) for n in [*SQUADS, "ordu"]}
 
-    class Bearer(BaseHTTPMiddleware):
-        async def dispatch(self, request, call_next):
-            if request.url.path == "/health":
-                return await call_next(request)
-            tok = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-            if not config.ARMY_TOKEN or not hmac.compare_digest(tok.encode(), config.ARMY_TOKEN.encode()):
-                return JSONResponse({"error": "unauthorized"}, status_code=401)
-            return await call_next(request)
+    class PersonAuth:
+        """Pure ASGI middleware: per-person token + squad permission, caller token in a contextvar."""
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] != "http" or scope["path"] == "/health":
+                return await self.app(scope, receive, send)
+            headers = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
+            tok = army_auth.token_from_headers(headers)
+            who = await anyio.to_thread.run_sync(army_auth.authenticate, tok)
+            if who is None:
+                return await JSONResponse({"error": "unauthorized"}, 401)(scope, receive, send)
+            squad = scope["path"].strip("/").split("/")[0]
+            if squad in servers and not who.squad_ok(squad):
+                return await JSONResponse({"error": f"'{squad}' birliğine yetkin yok"}, 403)(scope, receive, send)
+            ctx = CALLER_TOKEN.set(tok)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                CALLER_TOKEN.reset(ctx)
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
@@ -70,9 +85,7 @@ def http_app():
 
     routes = [Route("/health", lambda r: PlainTextResponse("ok"))]
     routes += [Mount(f"/{n}", app=s.streamable_http_app()) for n, s in servers.items()]
-    app = Starlette(routes=routes, lifespan=lifespan)
-    app.add_middleware(Bearer)
-    return app
+    return PersonAuth(Starlette(routes=routes, lifespan=lifespan))
 
 
 def main():

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import contextvars
 import mimetypes
 import os
 from pathlib import Path
@@ -18,14 +19,24 @@ MAX_MEDIA = 50 * 1024 * 1024
 
 _client: httpx.AsyncClient | None = None
 
+# Token of the person calling this MCP request (HTTP mode). Forwarded to the router so that
+# permissions, limits and usage are applied per person. stdio mode falls back to
+# EVREN_ARMY_TOKEN (personal) or ARMY_TOKEN (admin/service).
+CALLER_TOKEN: contextvars.ContextVar[str | None] = contextvars.ContextVar("caller_token", default=None)
+STDIO_TOKEN = os.environ.get("EVREN_ARMY_TOKEN") or config.ARMY_TOKEN
+
+
+async def _auth_hook(request: httpx.Request) -> None:
+    request.headers["Authorization"] = f"Bearer {CALLER_TOKEN.get() or STDIO_TOKEN}"
+
 
 def api() -> httpx.AsyncClient:
     global _client
     if _client is None:
         _client = httpx.AsyncClient(
             base_url=config.ROUTER_URL,
-            headers={"Authorization": f"Bearer {config.ARMY_TOKEN}"},
             timeout=httpx.Timeout(600, connect=15),
+            event_hooks={"request": [_auth_hook]},
         )
     return _client
 

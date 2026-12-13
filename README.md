@@ -5,7 +5,7 @@
 1. **Router LLM**: OpenAI ve Anthropic uyumlu bir geçit. Gelen isteğe bakar, görev türüne ve zorluğuna göre EVREN filosundaki en uygun modeli seçer. Model doluysa yedeğe geçer.
 2. **MCP ordusu**: Claude Code, Codex, Claude Desktop, Cursor gibi MCP destekleyen istemcilere 6 birlikte toplam 22 araç sunar. Bu araçlarla akıl yürütme, görüntü/video/OCR, ses, kalıcı hafıza (RAG), içerik güvenliği ve tipli karar işleri yapılır.
 
-Bütün modeller yurt içindeki bare-metal H200 kümesinde çalışır. EVREN API anahtarı yalnızca sunucuda tutulur; istemciler ayrı bir **ordu token'ı** (`ARMY_TOKEN`) ile bağlanır.
+Bütün modeller yurt içindeki bare-metal H200 kümesinde çalışır. EVREN API anahtarı yalnızca sunucuda tutulur. Her kişi, Tailscale üzerinden açılan yönetim panelinde üretilen **kendi token'ı** ile bağlanır. Yetkiler, limitler ve kullanım kişi bazında tutulur.
 
 > **Türkçe yazabilir miyim?** Evet. Araç açıklamaları Türkçe yazıldı, filodaki modeller (glm-5.3, deepseek, qwen, gemma) Türkçe'yi iyi anlıyor. Router'ın sınıflandırıcısı `laya` da EVREN'in Türkçe ince ayarlı karar modeli. Claude veya Codex'e Türkçe "şu PDF'i OCR'la ve özetle" yazdığında doğru aracı seçer. Gömme modeli `qwen3-embedding-8b` de Türkçe gömme ölçütü TR-TEB'de birinci sırada.
 
@@ -15,13 +15,15 @@ Bütün modeller yurt içindeki bare-metal H200 kümesinde çalışır. EVREN AP
 
 ```
  Mac: Claude Code / Codex / Claude Desktop
-        │  HTTPS + Bearer ARMY_TOKEN
+        │  HTTPS + Bearer army_<kişi>_… (kişisel token)
         ▼
  Cloudflare Tunnel ──► evren-mcp    :8791   /ordu/mcp, /beyin/mcp, /goz/mcp ...
                   └──► evren-router :8790   /v1/chat/completions, /v1/responses, /v1/messages ...
                                 │  Bearer EVREN_API_KEY
                                 ▼
                      evren-llmapi.ssyz.org.tr/v1  (14 model)
+
+ Tailnet ──► tailscale serve :9443 ──► evren-panel :8792   (kişi/token yönetimi)
 ```
 
 MCP sunucuları EVREN'e doğrudan değil, router üzerinden gider. Böylece anahtar tek bir yerde kalır, her çağrı aynı yönlendirme ve yedekleme mantığından geçer ve tüm istekler istatistiğe yazılır.
@@ -96,7 +98,7 @@ Her birlik kendi uç noktasında tek başına çalışır (`/<birlik>/mcp`). `/o
 ```bash
 git clone https://github.com/dikeckaan/evren-army.git && cd evren-army
 cp .env.example .env && chmod 600 .env
-# .env: EVREN_API_KEY=evren_llm_...   ARMY_TOKEN=$(openssl rand -hex 24)
+# .env: EVREN_API_KEY=evren_llm_...   ARMY_TOKEN=$(openssl rand -hex 24)   PANEL_ADMINS=sen@ornek.com
 mkdir -p data/inbox data/out
 docker compose up -d --build
 ```
@@ -120,12 +122,48 @@ curl -s https://evren-router.<alan-adın>/v1/chat/completions \
   -d '{"model":"evren-router","messages":[{"role":"user","content":"Merhaba!"}]}' -D - | grep -i x-router
 ```
 
-## Mac'e bağlama
+## Kişi bazlı yetkilendirme ve yönetim paneli
 
-Önce token'ı ortam değişkenine koy (`~/.zshrc`):
+Her kişinin ya da cihazın kendi token'ı vardır (`army_<isim>_<rastgele>`). Token'lar SQLite'ta (`data/army.db`) yalnızca SHA-256 özeti olarak saklanır; asıl değer bir kez, oluşturulurken gösterilir. Her kişi için şunlar ayarlanabilir:
+
+| Ayar | Etkisi |
+|---|---|
+| Aktif / kapalı | Kapalı token anında `401` alır |
+| Profil tavanı | `economy` / `balanced` / `quality`. Kişi `evren-router-quality` istese bile tavanın üstüne çıkamaz |
+| MCP birlikleri | Örneğin yalnız `goz,hafiza`. `/ordu` yalnızca bütün birlikleri açık olan kişilere açıktır |
+| Modeller | İzin listesi. Router da yalnızca izinli modeller arasından seçer |
+| Günlük token limiti | Kişisel üst sınır (EVREN'in 25M'lik hesap kotasından ayrı) |
+
+Kullanım (istek, giriş ve çıkış token'ı) kişi, gün ve model bazında kaydedilir. Router kararlarına da kişinin adı yazılır. MCP sunucusu, çağıranın token'ını router'a iletir; bu sayede MCP üzerinden yapılan çağrılar da kişinin yetkisine ve limitine tabi olur.
+
+`.env` içindeki `ARMY_TOKEN` **yönetici/servis token'ıdır**. Bu token tam yetkilidir ve panelin kendisi tarafından kullanılır. Kişilere dağıtılmaz.
+
+### Panel (yalnızca Tailscale)
+
+Panel `127.0.0.1:8792` adresinde dinler ve dışarıya yalnızca **tailnet içinde** `tailscale serve` ile açılır:
 
 ```bash
-export EVREN_ARMY_TOKEN="<ARMY_TOKEN>"
+sudo tailscale serve --bg --https=9443 http://127.0.0.1:8792
+# → https://<makine>.<tailnet>.ts.net:9443  (tailnet only)
+```
+
+`tailscale serve`, isteği yapan kişinin kimliğini `Tailscale-User-Login` başlığıyla iletir. Panel yalnızca `.env` içindeki `PANEL_ADMINS` listesinde bulunan girişleri kabul eder; ayrıca parola gerekmez. Değişiklik yapan istekler CSRF başlığı ister ve her işlem denetim kaydına yazılır.
+
+Panelde yapabileceklerin:
+- kişi ekleme, düzenleme, durdurma, silme ve token yenileme
+- yeni token için hazır kurulum parçaları: Claude Code, Codex ve claude-qwen için, kişinin birlik izinlerine göre üretilir
+- 14 günlük kullanım grafiği
+- kişilerin bugünkü kullanımı ve limit doluluk çubuğu
+- son router kararları
+- EVREN kota durumu
+- denetim kaydı
+
+## Mac'e bağlama
+
+Önce panelden kendine bir kişi oluştur ve token'ını ortam değişkenine koy (`~/.zshrc`):
+
+```bash
+export EVREN_ARMY_TOKEN="army_..."   # panelden aldığın kişisel token
 ```
 
 ### Claude Code
@@ -199,7 +237,7 @@ Codex'i EVREN router ile başlatmak için `codex --profile evren` kullan.
       "command": "npx",
       "args": ["-y", "mcp-remote", "https://evren-mcp.<alan-adın>/ordu/mcp",
                "--header", "Authorization: Bearer ${EVREN_ARMY_TOKEN}"],
-      "env": { "EVREN_ARMY_TOKEN": "<ARMY_TOKEN>" }
+      "env": { "EVREN_ARMY_TOKEN": "army_..." }
     }
   }
 }
@@ -219,7 +257,9 @@ claude mcp add --scope user evren -- docker exec -i evren-mcp python -m evren_ar
 evren_army/
   config.py        ortam değişkenleri
   policy.py        hibrit yönlendirme: kurallar + laya sınıflandırıcı + yedek sıraları
-  router.py        FastAPI geçidi (yönlendirme, yedekleme, akış, şeffaf proxy)
+  router.py        FastAPI geçidi (yönlendirme, yedekleme, akış, şeffaf proxy, kişi yetkisi)
+  auth.py          kişiler, token özetleri, izinler, kullanım ve denetim kaydı (SQLite)
+  panel.py/.html   Tailscale arkasındaki yönetim paneli
   mcp/common.py    router istemcisi, medya yükleme, dosya güvenliği
   mcp/squads.py    6 birlik, 22 araç
   mcp/run.py       stdio ya da HTTP (tek uygulamada /<birlik>/mcp + bearer)
@@ -234,10 +274,11 @@ Filo bilgisi (`policy.FLEET`), router açılırken `/v1/models/{id}` kartlarınd
 
 ## Güvenlik notları
 
-- `EVREN_API_KEY` yalnızca router konteynerinde bulunur. İstemciler ve MCP sunucuları yalnızca `ARMY_TOKEN` bilir.
-- Token karşılaştırması sabit zamanlıdır (`hmac.compare_digest`). Token'sız istek `401` alır.
+- `EVREN_API_KEY` yalnızca router konteynerinde bulunur. İstemciler yalnızca kendi kişisel token'larını bilir.
+- Kişisel token'lar yalnızca SHA-256 özeti olarak saklanır. Yönetici token'ı sabit zamanlı karşılaştırılır. Token'sız ya da kapatılmış token ile yapılan istek `401` alır.
+- Panel internete açık değildir: yalnızca `127.0.0.1` ve `tailscale serve` (tailnet only) üzerinden erişilir, ve yalnızca `PANEL_ADMINS` listesindeki girişler kabul edilir.
 - Dosya araçları yalnızca `data/` altını okuyabilir (yol kaçışına karşı korumalı) ve 50 MB sınırı vardır.
-- Token'ı sızdırırsan `.env` içinde yenisini üret ve `docker compose up -d` çalıştır. Kullanım EVREN kredinden düşer.
+- Kişisel bir token sızarsa panelden “Yenile” ya da “Durdur” de. Yönetici token'ı sızarsa `.env` içinde yenisini üret ve `docker compose up -d` çalıştır. Kullanım EVREN kredinden düşer.
 - Kota bilgisi: tüm anahtarlar için ortak günlük 25M token ve 500K TPM. Hafta içi 09:00-18:00 arası fiyatlar ×2 uygulanır.
 
 ## Lisans
