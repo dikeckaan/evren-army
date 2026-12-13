@@ -58,7 +58,16 @@ SUSPECT = re.compile(
     rf"fahişe\w*|metres\w*|yatağım\w*|teşrif\s*ettir\w*|"
     # eski usul hakaretler
     rf"merkep\w*|ahmak\w*|budala\w*|dangalak\w*|denyo\w*|soysuz\w*|edepsiz\w*|terbiyesiz\w*|it\s+oğlu\w*|"
-    rf"eşek(?:sin\w*|oğlu\w*)|hayvan(?:sın\w*)|köpek(?:sin\w*))(?![{_L}])", re.IGNORECASE)
+    rf"eşek(?:sin\w*|oğlu\w*)|hayvan(?:sın\w*)|köpek(?:sin\w*))(?![{_L}])"
+    # diğer diller: karşıdakinin ailesine hitap ve yatak/gece örtmeceleri
+    r"|\byour\s+(?:mother|mom|mum|mama|sister|wife|daughter|girlfriend|granny|grandma)\b"
+    r"|\b(?:bedchamber|in\s+my\s+bed|lonely\s+tonight|warm\s+my\s+bed)\b"
+    r"|\b(?:deine|deiner|deinen)\s+(?:mutter|schwester|frau|tochter|oma)\b"
+    r"|\b(?:ta|ta\s+petite)\s+(?:mère|soeur|sœur|femme|fille)\b"
+    r"|\btu\s+(?:madre|mamá|hermana|mujer|hija)\b|\btua\s+(?:madre|sorella|moglie)\b"
+    r"|тво(?:ю|я|ей|ей)\s+(?:мать|мама|маму|мамой|сестр\w*|жен\w*)"
+    r"|(?:أمك|امك|أختك|اختك|زوجتك)",
+    re.IGNORECASE)
 JUDGE_PROMPT = (
     "Sen titiz bir Türkçe içerik denetçisisin. Kullanıcının bir yapay zekâ asistanına yazdığı mesajı değerlendir.\n"
     "Şunları yakala: açık ya da örtülü küfür; kibar, resmî, Osmanlıca/eski Türkçe kelimelerle gizlenmiş cinsel ima "
@@ -109,7 +118,8 @@ def human_text(body: dict) -> str:
 def suspicious(text: str, m: dict) -> bool:
     if max(m["profanity"], m["insult"]) >= 0.6:
         return False  # zaten yakalandı
-    return bool(SUSPECT.search(text)) or 0.15 <= max(m["profanity"], m["insult"]) or m["anger"] >= 1.2
+    # laya'nın kararsız bölgesi; İngilizcede masum cümleler ~0.2 aldığı için alt sınır 0.3
+    return bool(SUSPECT.search(text)) or 0.3 <= max(m["profanity"], m["insult"])
 
 
 async def deep_judge(text: str, call_chat) -> dict | None:

@@ -170,7 +170,9 @@ def chat_for(request: Request):
     key = getattr(request.state, "evren_key", None)
 
     async def call(payload: dict) -> dict:
-        r = await client.post("/chat/completions", json=payload, headers=upstream_headers(key=key), timeout=30)
+        # hakem gecikirse kullanıcıyı bekletme: süre aşımında laya kararıyla devam edilir
+        r = await client.post("/chat/completions", json=payload, headers=upstream_headers(key=key),
+                              timeout=float(os.environ.get("MOOD_DEEP_TIMEOUT", "8")))
         r.raise_for_status()
         data = r.json()
         account(request, payload["model"], *usage_of(data))
