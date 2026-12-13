@@ -32,6 +32,8 @@ YTDLP_EXTRA = os.environ.get("YT_DLP_ARGS", "").split()
 CACHE_DIR = DATA / "tube"
 MAX_CHARS = int(os.environ.get("TUBE_MAX_CHARS", "350000"))
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36"
+# Sayfa okuyucu kendini dürüstçe tanıtır (Wikimedia gibi siteler sahte tarayıcı kimliğini engeller)
+READER_UA = os.environ.get("TUBE_READER_UA", "evren-army-reader/1.0 (self-hosted; +https://github.com/dikeckaan/evren-army) httpx")
 _mem: dict[str, dict] = {}
 
 STYLES = {
@@ -341,7 +343,7 @@ async def yt_comments(vid: str, url: str, n: int) -> list[dict]:
 # ------------------------------------------------------------------ web sayfası / dosya
 
 async def read_page(url: str) -> dict:
-    async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers={"User-Agent": UA}) as c:
+    async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers={"User-Agent": READER_UA}) as c:
         r = await c.get(url)
         r.raise_for_status()
         ctype = r.headers.get("content-type", "").split(";")[0]

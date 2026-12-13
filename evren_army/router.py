@@ -295,30 +295,50 @@ async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan
         last_candidate = model == plan.candidates[-1]
         if stream and retry_refusal and not last_candidate:
             # ilk ~300 karakteri tampona al; ret/vaaz ise bu modeli bırakıp sıradakine geç
-            head, it = b"", r.aiter_raw()
-            done = False
-            try:
-                while len(refuseless.stream_text(head)) < 300:
-                    head += await it.__anext__()
-            except StopAsyncIteration:
-                done = True
+            q: asyncio.Queue = asyncio.Queue()
+
+            async def pump(resp=r, q=q):
+                try:
+                    async for c in resp.aiter_raw():
+                        await q.put(c)
+                except Exception as e:  # bağlantı koptu vb.
+                    log.warning("refuseless pump: %s", e)
+                finally:
+                    await q.put(None)
+            pump_task = asyncio.create_task(pump())
+            head, done = b"", False
+            # en fazla ~300 karakter ya da REFUSELESS_BUFFER_SECONDS (düşünen modellerde ilk içerik geç gelir)
+            deadline = time.time() + float(os.environ.get("REFUSELESS_BUFFER_SECONDS", "20"))
+            while len(refuseless.stream_text(head)) < 300:
+                try:
+                    c = await asyncio.wait_for(q.get(), max(0.05, deadline - time.time()))
+                except asyncio.TimeoutError:
+                    break
+                if c is None:
+                    done = True
+                    break
+                head += c
             if refuseless.refused(refuseless.stream_text(head)):
+                pump_task.cancel()
                 await r.aclose()
                 log.info("refuseless: %s reddetti, sıradaki model", model)
                 continue
             hdrs["X-Router-Tried"] = ",".join(tried)
             record(plan, model, tried, r.status_code, path, time.time() - t0, who.name)
 
-            async def gen_rl(resp=r, mdl=model, head=head, it=it, done=done):
+            async def gen_rl(resp=r, mdl=model, head=head, q=q, done=done, task=pump_task):
                 su = StreamUsage()
                 try:
                     su.feed(head)
                     yield head
-                    if not done:
-                        async for chunk in it:
-                            su.feed(chunk)
-                            yield chunk
+                    while not done:
+                        c = await q.get()
+                        if c is None:
+                            break
+                        su.feed(c)
+                        yield c
                 finally:
+                    task.cancel()
                     await resp.aclose()
                     account(request, mdl, su.i, su.o)
             return StreamingResponse(gen_rl(), status_code=r.status_code, headers=hdrs,

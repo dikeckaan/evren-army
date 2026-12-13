@@ -62,7 +62,7 @@ Her yanıtta `X-Router-Model`, `X-Router-Reason` ve `X-Router-Tried` başlıklar
 
 Router şu uçları da **olduğu gibi** iletir: `/v1/embeddings`, `/v1/ocr`, `/v1/rerank`, `/v1/systemone`, `/v1/audio/*`, `/v1/moderations`, `/v1/models`, `/v1/quota` ve diğerleri.
 
-## MCP ordusu: 7 birlik, 34 araç
+## MCP ordusu: 7 birlik, 33 araç
 
 Her birlik kendi uç noktasında tek başına çalışır (`/<birlik>/mcp`). `/ordu/mcp` hepsini birden sunar.
 
