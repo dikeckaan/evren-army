@@ -25,7 +25,7 @@ from pydantic import Field
 
 from mcp.server.fastmcp import FastMCP
 
-from .common import DATA, EvrenError, api, host_hint, load_media, message_text, out_path, post_json
+from .common import DATA, safe_get, EvrenError, api, host_hint, load_media, message_text, out_path, post_json
 
 YT_KEY = os.environ.get("YOUTUBE_API_KEY", "")
 YTDLP_EXTRA = os.environ.get("YT_DLP_ARGS", "").split()
@@ -365,9 +365,9 @@ async def yt_comments(vid: str, url: str, n: int) -> list[dict]:
 # ------------------------------------------------------------------ web sayfası / dosya
 
 async def read_page(url: str) -> dict:
-    async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers={"User-Agent": READER_UA}) as c:
-        r = await c.get(url)
-        r.raise_for_status()
+    r = await safe_get(url, headers={"User-Agent": READER_UA})
+    r.raise_for_status()
+    if True:
         ctype = r.headers.get("content-type", "").split(";")[0]
         body = r.content
     if ctype == "application/pdf" or url.lower().endswith(".pdf"):
@@ -507,10 +507,10 @@ def render(doc: dict, comments_max: int = 80) -> str:
     return "\n\n".join(lines)
 
 
-async def _llm(system: str, user: Any, uncensored: bool, max_tokens: int = 6000, profile: str | None = None) -> tuple[str, str]:
+async def _llm(system: str, user: Any, direct: bool, max_tokens: int = 6000, profile: str | None = None) -> tuple[str, str]:
     """Yazı üretimi: düşünme kapalı (bütçe cevaba gitsin). Boş cevapta başka modelle bir kez daha dener."""
-    model = "evren-refuseless" if uncensored else "evren-router"
-    headers = {"X-Router-Profile": profile} if profile and not uncensored else {}
+    model = "evren-refuseless" if direct else "evren-router"
+    headers = {"X-Router-Profile": profile} if profile and not direct else {}
     headers["X-Router-Candidate-Timeout"] = os.environ.get("TUBE_CANDIDATE_TIMEOUT", "90")
     msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     try:
@@ -581,7 +581,7 @@ def register_tube(m: FastMCP) -> None:
         style: Annotated[str, Field(description="ozet | elestirmen | roast | akademik | tldr | fan | dogrulama | shorts")] = "ozet",
         question: Annotated[str | None, Field(description="Özellikle cevaplanmasını istediğiniz soru")] = None,
         look: Annotated[bool, Field(description="true: videodan kareler çıkarıp görsel içeriği de analiz eder")] = False,
-        uncensored: Annotated[bool, Field(description="true: yorumu evren-refuseless ile yapar (roast'ta otomatik)")] = False,
+        direct: Annotated[bool, Field(description="true: yorumu doğrudan cevap modu (evren-refuseless) ile yapar; roast üslubunda otomatik")] = False,
         comments: int = 80, language: str | None = None,
         transcript_text: TRANSCRIPT = None, media: MEDIA = None, answer_language: str = "Türkçe",
     ) -> str:
@@ -601,18 +601,18 @@ def register_tube(m: FastMCP) -> None:
                 "tekrar eden görüşler, en ilginç/komik 3 yorum (yorum yoksa atla)\n5) Senin yorumun\n"
                 "Sadece verilen içeriğe dayan; döküm yoksa bunu açıkça söyle ve başlık/açıklama/yorumlardan çıkarım yap.")
         user = ctx + (f"\n\nÖZEL SORU: {question}" if question else "")
-        text, used = await _llm(sys_, user, uncensored or style == "roast")
+        text, used = await _llm(sys_, user, direct or style == "roast")
         meta = doc.get("meta") or {}
         return f"[{meta.get('title') or url} · model: {used}]\n{text}"
 
     @m.tool()
     async def tube_ask(url: URL, question: str, language: str | None = None,
-                       transcript_text: TRANSCRIPT = None, media: MEDIA = None, uncensored: bool = False) -> str:
+                       transcript_text: TRANSCRIPT = None, media: MEDIA = None, direct: bool = False) -> str:
         """Video/sayfa hakkında soru sorar; cevap zaman damgası/alıntıyla kaynak gösterir."""
         doc = await gather(url, True, 40, language, transcript_text, media)
         sys_ = ("Yalnızca verilen içeriğe dayanarak cevap ver. Her iddia için [mm:ss] zaman damgası ya da kısa alıntı ver. "
                 "İçerikte yoksa 'içerikte geçmiyor' de. Kullanıcının dilinde cevapla.")
-        text, used = await _llm(sys_, render(doc, 40) + f"\n\nSORU: {question}", uncensored, 3000)
+        text, used = await _llm(sys_, render(doc, 40) + f"\n\nSORU: {question}", direct, 3000)
         return f"[model: {used}]\n{text}"
 
     @m.tool()

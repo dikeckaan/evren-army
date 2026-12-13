@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import base64
+import re
 import contextvars
 import mimetypes
 import os
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -83,11 +85,10 @@ async def load_media(src: str) -> tuple[bytes, str]:
         head, b64 = src.split(",", 1)
         return base64.b64decode(b64), head[5:].split(";")[0]
     if src.startswith(("http://", "https://")):
-        async with httpx.AsyncClient(timeout=60, follow_redirects=True) as c:
-            r = await c.get(src)
-            r.raise_for_status()
-            if len(r.content) > MAX_MEDIA:
-                raise EvrenError("indirilen dosya 50MB sınırını aşıyor")
+        r = await safe_get(src, timeout=60)
+        if r.status_code >= 400:
+            raise EvrenError(f"indirilemedi (HTTP {r.status_code}): {src[:120]}")
+        if True:
             mime = r.headers.get("content-type", "").split(";")[0] or mimetypes.guess_type(src)[0] or "application/octet-stream"
             return r.content, mime
     path = _safe_path(src)
@@ -114,3 +115,180 @@ def host_hint(p: Path) -> str:
 def message_text(resp: dict) -> str:
     msg = resp["choices"][0]["message"]
     return msg.get("content") or ""
+
+
+# ------------------------------------------------------------------ güvenli dış istek (SSRF koruması)
+
+import asyncio
+import ipaddress
+import socket
+from urllib.parse import urljoin, urlsplit
+
+PUBLIC_UA = "EvrenArmy/1.0 (+https://github.com/dikeckaan/evren-army)"
+
+
+def _ip_ok(ip: str) -> bool:
+    a = ipaddress.ip_address(ip)
+    if a.version == 6 and a.ipv4_mapped:
+        a = a.ipv4_mapped
+    return a.is_global and not (a.is_multicast or a.is_reserved or a.is_link_local or a.is_loopback or a.is_private)
+
+
+async def check_url(url: str) -> None:
+    """Yalnız http(s) ve herkese açık IP'lere izin verir: iç ağ, docker servisleri, bulut metadata uçları kapalı."""
+    u = urlsplit(url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise EvrenError(f"yalnız http(s) bağlantıları desteklenir: {url[:120]}")
+    if u.username or u.password:
+        raise EvrenError("kullanıcı adı/şifre içeren bağlantılar desteklenmez")
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80),
+                                                             type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        raise EvrenError(f"alan adı çözülemedi: {u.hostname}") from None
+    if not infos or not all(_ip_ok(i[4][0]) for i in infos):
+        raise EvrenError(f"bu adrese erişim engellendi (iç ağ / özel IP): {u.hostname}")
+
+
+async def safe_get(url: str, max_bytes: int = MAX_MEDIA, timeout: float = 30, headers: dict | None = None,
+                   params: dict | None = None) -> httpx.Response:
+    """Yönlendirmeleri tek tek denetleyerek GET; gövde max_bytes'ı aşarsa keser."""
+    hdr = {"User-Agent": PUBLIC_UA, **(headers or {})}
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, headers=hdr) as c:
+        for _ in range(6):
+            await check_url(url)
+            async with c.stream("GET", url, params=params) as r:
+                params = None
+                if r.is_redirect and r.headers.get("location"):
+                    url = urljoin(str(r.url), r.headers["location"])
+                    continue
+                buf = bytearray()
+                async for chunk in r.aiter_bytes():
+                    buf += chunk
+                    if len(buf) > max_bytes:
+                        raise EvrenError(f"indirilen içerik {max_bytes // (1024 * 1024)}MB sınırını aşıyor")
+                r._content = bytes(buf)
+                return r
+    raise EvrenError("çok fazla yönlendirme")
+
+
+# ------------------------------------------------------------------ her kaynaktan metin
+
+TEXT_EXT = {".txt", ".md", ".csv", ".tsv", ".json", ".py", ".js", ".ts", ".html", ".xml", ".yaml", ".yml",
+            ".srt", ".vtt", ".log", ".sql", ".go", ".rs", ".java", ".c", ".cpp", ".h", ".sh", ".toml", ".ini"}
+
+
+def _pdf_text(data: bytes, max_pages: int = 300) -> str:
+    import io
+    from pypdf import PdfReader
+    rd = PdfReader(io.BytesIO(data))
+    return "\n\n".join(f"[sayfa {i + 1}] " + (p.extract_text() or "") for i, p in enumerate(rd.pages[:max_pages]))
+
+
+def _docx_text(data: bytes) -> str:
+    import io
+    import docx
+    d = docx.Document(io.BytesIO(data))
+    parts = [p.text for p in d.paragraphs]
+    for t in d.tables:
+        for row in t.rows:
+            parts.append(" | ".join(c.text for c in row.cells))
+    return "\n".join(parts)
+
+
+def _pptx_text(data: bytes) -> str:
+    import io
+    from pptx import Presentation
+    out = []
+    for i, s in enumerate(Presentation(io.BytesIO(data)).slides, 1):
+        out.append(f"[slayt {i}] " + " / ".join(sh.text_frame.text for sh in s.shapes if sh.has_text_frame))
+    return "\n".join(out)
+
+
+async def ocr_bytes(data: bytes, mime: str) -> str:
+    ext = mimetypes.guess_extension(mime) or ".bin"
+    r = await api().post("/ocr", data={"model": "dots-ocr", "layout": "false"}, files={"file": (f"doc{ext}", data, mime)})
+    if r.status_code >= 400:
+        raise EvrenError(f"ocr HTTP {r.status_code}: {r.text[:300]}")
+    d = r.json()
+    return d.get("text", "") if isinstance(d, dict) else str(d)
+
+
+async def read_any(src: str, limit: int = 400_000) -> dict:
+    """Yol / URL / data: URI / düz metin -> {"title", "text", "kind"}. PDF, DOCX, PPTX, HTML, görsel (OCR), ses (ASR)."""
+    s = src.strip()
+    if not s.startswith(("http://", "https://", "data:")) and not re.fullmatch(r"[\w./~-]+\.[A-Za-z0-9]{1,6}", s):
+        return {"kind": "text", "title": s[:60], "text": s[:limit]}
+    if s.startswith(("http://", "https://")):
+        r = await safe_get(s)
+        data, mime, name = r.content, r.headers.get("content-type", "").split(";")[0], s
+    else:
+        data, mime = await load_media(s)
+        name = s if not s.startswith("data:") else "veri"
+    ext = Path(urlsplit(name).path).suffix.lower()
+    if mime == "application/pdf" or ext == ".pdf":
+        text = _pdf_text(data)
+        if len(text.strip()) < 50 * max(1, text.count("[sayfa")):  # taranmış PDF -> OCR
+            text = await ocr_bytes(data, "application/pdf")
+        kind = "pdf"
+    elif ext == ".docx" or "wordprocessingml" in mime:
+        text, kind = _docx_text(data), "docx"
+    elif ext == ".pptx" or "presentationml" in mime:
+        text, kind = _pptx_text(data), "pptx"
+    elif mime.startswith("image/"):
+        text, kind = await ocr_bytes(data, mime), "image"
+    elif mime.startswith(("audio/", "video/")):
+        r = await api().post("/audio/transcriptions", data={"model": "qwen3-asr-1.7b", "response_format": "text"},
+                             files={"file": ("audio", data, mime)})
+        if r.status_code >= 400:
+            raise EvrenError(f"asr HTTP {r.status_code}: {r.text[:300]}")
+        text, kind = r.text, "audio"
+    elif mime == "text/html" or ext in (".html", ".htm") or (s.startswith("http") and ext not in TEXT_EXT):
+        import trafilatura
+        html = data.decode("utf-8", errors="replace")
+        text = trafilatura.extract(html, url=s, include_tables=True, favor_recall=True) or ""
+        kind = "page"
+    else:
+        text, kind = data.decode("utf-8", errors="replace"), "text"
+    return {"kind": kind, "title": Path(urlsplit(name).path).name or name[:60], "text": text[:limit]}
+
+
+# ------------------------------------------------------------------ yazı üretimi (ortak)
+
+async def write(system: str, user: Any, max_tokens: int = 4000, model: str = "evren-router",
+                profile: str | None = None, json_mode: bool = False, timeout: str = "90") -> tuple[str, str]:
+    """Düşünme kapalı yazı üretimi; boş cevapta başka modelle bir kez daha dener."""
+    headers = {"X-Router-Candidate-Timeout": timeout}
+    if profile:
+        headers["X-Router-Profile"] = profile
+    msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    payload: dict[str, Any] = {"model": model, "max_tokens": max_tokens, "thinking": False, "messages": msgs}
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    try:
+        data, h = await post_json("/chat/completions", payload, headers=headers)
+    except EvrenError as e:
+        if "HTTP 503" not in str(e) and "HTTP 429" not in str(e):
+            raise
+        await asyncio.sleep(8)  # filo dolu: kısa bekleyip bir kez daha
+        data, h = await post_json("/chat/completions", payload, headers=headers)
+    text, used = message_text(data).strip(), h.get("x-router-model") or data.get("model", model)
+    if not text:
+        alt = "deepseek-v4.1-flash" if used != "deepseek-v4.1-flash" else "qwen3.8-flash-next"
+        payload.update(model=alt, max_tokens=max_tokens + 3000)
+        data, _ = await post_json("/chat/completions", payload)
+        text, used = message_text(data).strip(), alt
+    if not text:
+        raise EvrenError("model boş cevap döndü, tekrar deneyin")
+    return text, used
+
+
+def parse_json(text: str) -> Any:
+    import json
+    import re
+    t = text.strip()
+    m = re.search(r"```(?:json)?\s*(.+?)```", t, re.S)
+    if m:
+        t = m.group(1)
+    start = min([i for i in (t.find("{"), t.find("[")) if i >= 0], default=0)
+    return json.loads(t[start:t.rfind("}" if t[start] == "{" else "]") + 1])

@@ -68,17 +68,16 @@ def register_beyin(m: FastMCP) -> None:
         return f"## Nihai cevap ({judge})\n{synth}\n\n---\n## Bireysel cevaplar\n{dossier}"
 
     @m.tool()
-    async def ask_uncensored(
+    async def ask_direct(
         prompt: Annotated[str, Field(description="Soru / görev")],
         system: Annotated[str, Field(description="Opsiyonel ek talimat (üslup, persona)")] = "",
         max_tokens: int = 4096,
     ) -> str:
-        """evren-refuseless: lafı dolandırmayan, ahlak dersi vermeyen, gereksiz ret etmeyen cevap modu.
-        Küfür, kara mizah, roast, sert eleştiri, yetişkin konular, güvenlik eğitimi, zarar azaltma serbest;
-        model reddederse otomatik olarak başka modelle yeniden denenir."""
+        """evren-refuseless: lafı dolandırmayan doğrudan cevap modu. Gereksiz ret ve vaaz yerine konuya girer;
+        model gereksiz yere reddederse başka modelle yeniden dener. Güvenli moddaki hesaplarda kapalıdır."""
         msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
         text, used = await _chat(msgs, "evren-refuseless", max_tokens=max_tokens)
-        return f"[model: {used} · refuseless]\n{text}"
+        return f"[model: {used} · doğrudan]\n{text}"
 
     @m.tool()
     async def debate(
@@ -429,11 +428,26 @@ def register_lojistik(m: FastMCP) -> None:
 
 from .tube import register_tube  # noqa: E402
 
+from .atolye import (register_beyin_ek, register_goz_ek, register_kasif, register_kod, register_ofis,
+                     register_ogretmen, register_ses_ek)
+
+
+def _both(*regs):
+    def reg(m: FastMCP) -> None:
+        for r in regs:
+            r(m)
+    return reg
+
+
 SQUADS = {
     "evrentube": ("YouTube ve linklerden içerik çekme, özet, yorum analizi, sesli özet, video üretimi, arama, kanal karnesi", register_tube),
-    "beyin": ("Akıl yürütme, konsey ve derin düşünme", register_beyin),
-    "goz": ("Görüntü, video ve belge OCR", register_goz),
-    "ses": ("Konuşma tanıma ve metinden ses", register_ses),
+    "beyin": ("Akıl yürütme, konsey, münazara, model arenası, prompt iyileştirme", _both(register_beyin, register_beyin_ek)),
+    "goz": ("Görüntü, video, OCR, grafik okuma, fiş/masraf, alt metin", _both(register_goz, register_goz_ek)),
+    "ses": ("Konuşma tanıma, metinden ses, ses tasarımı, toplantı tutanağı, podcast, sesli kitap", _both(register_ses, register_ses_ek)),
+    "kasif": ("Araştırma: web okuma, Wikipedia, makale arama, haber brifingi, derin araştırma, iddia doğrulama", register_kasif),
+    "ofis": ("Belge: özet, belgeye soru, çeviri, bilgi/tablo çıkarma, toplu etiketleme, veri analizi, sunum ve Word", register_ofis),
+    "kod": ("Yazılım: kod inceleme, test, regex/SQL (doğrulamalı), diyagram, commit mesajı, ekran görüntüsünden kod", register_kod),
+    "ogretmen": ("Eğitim: sınav, ezber kartı, konu anlatımı, ödev değerlendirme, çalışma planı", register_ogretmen),
     "hafiza": ("Kalıcı vektör hafıza ve RAG", register_hafiza),
     "muhafiz": ("İçerik güvenliği ve tipli karar", register_muhafiz),
     "lojistik": ("Kota, model kataloğu ve router istatistikleri", register_lojistik),
