@@ -62,7 +62,7 @@ Her yanıtta `X-Router-Model`, `X-Router-Reason` ve `X-Router-Tried` başlıklar
 
 Router şu uçları da **olduğu gibi** iletir: `/v1/embeddings`, `/v1/ocr`, `/v1/rerank`, `/v1/systemone`, `/v1/audio/*`, `/v1/moderations`, `/v1/models`, `/v1/quota` ve diğerleri.
 
-## MCP ordusu: 7 birlik, 33 araç
+## MCP ordusu: 7 birlik, 34 araç
 
 Her birlik kendi uç noktasında tek başına çalışır (`/<birlik>/mcp`). `/ordu/mcp` hepsini birden sunar.
 
@@ -74,7 +74,7 @@ Her birlik kendi uç noktasında tek başına çalışır (`/<birlik>/mcp`). `/o
 | **ses** | `transcribe`, `speak` | Ses kaydını metne ya da SRT altyazıya çevirir (`qwen3-asr-1.7b`). Metni 48 kHz Türkçe sese çevirir (`voxcpm2`; sesler: deniz, ece, emre, kaan). |
 | **hafiza** | `memorize`, `recall`, `ask_memory`, `collections`, `forget` | Kalıcı vektör hafıza. Metni parçalara bölüp `qwen3-embedding-8b` ile vektörleştirir ve SQLite'a yazar. Arama sonuçlarını `qwen3-reranker-8b` ile yeniden sıralar. `ask_memory` kaynak göstererek RAG cevabı üretir. |
 | **muhafiz** | `moderate`, `decide`, `classify` | İçerik güvenliği (`qwen3-guard-4b`, ücretsiz). `laya` / `clef` ile metin üretmeden tipli karar verir: choice, score ve evet/hayır olasılığı. Talep yönlendirme, aciliyet ve risk puanlama için kullanılır. |
-| **lojistik** | `quota`, `list_models`, `model_card`, `router_stats` | Günlük kota, model fiyatları ve yetenekleri, router istatistikleri. |
+| **lojistik** | `evren_help`, `quota`, `list_models`, `model_card`, `router_stats` | Yardım masası (evren-yardim), günlük kota, model fiyatları ve yetenekleri, router istatistikleri. |
 
 **Dosya girdileri:** Araçlar üç tür girdi kabul eder:
 - sunucudaki `data/` klasöründe bir yol, örneğin `inbox/fatura.pdf`
@@ -96,13 +96,27 @@ Bir YouTube linki (watch, youtu.be, shorts, live), başka bir video sitesi (yt-d
 
 Kaynak sırası: meta veri ve yorumlar için YouTube Data API v3 (`.env` içinde `YOUTUBE_API_KEY`, ücretsiz) → yt-dlp → oEmbed. Döküm için videonun orijinal dildeki altyazısı → yoksa ses indirilip `qwen3-asr` ile 10 dakikalık parçalarla dökülür. Çekilen içerik 24 saat `data/tube/` altında önbelleklenir.
 
-**Sınır:** YouTube bazı videoları bulut sunucu IP'lerine vermiyor ("bot olmadığını doğrula"). Bu durumda başlık ve kanal oEmbed'den alınır; yorumlar için `YOUTUBE_API_KEY` tanımla; döküm için videonun altyazısını `transcript_text` ile yapıştır ya da video/ses dosyasını `media` ile ver.
+**Sınır:** YouTube bazı videoları bulut sunucu IP'lerine vermiyor ("bot olmadığını doğrula"). Bu durumda başlık ve kanal oEmbed'den alınır; yorumlar için `YOUTUBE_API_KEY` tanımla; döküm için videonun altyazısını `transcript_text` ile yapıştır ya da video/ses dosyasını `media` ile ver. Engellenen bir video 30 dakika boyunca (`TUBE_BLOCK_TTL`) yeniden denenmez; böylece araç beklemeden kalan kaynaklarla devam eder. Yazı üreten model 90 saniyede (`TUBE_CANDIDATE_TIMEOUT`) cevap vermeye başlamazsa router sıradaki modele geçer.
+
+**Resmî API neyi verir?** YouTube Data API v3 (tek bir sunucu anahtarı, günde 10.000 birim ücretsiz; bir video ya da 100 yorumluk sayfa 1 birim) başlık, açıklama, süre, istatistik ve yorumları her video için verir. Altyazı indirme (`captions.download`) ise yalnızca videonun sahibine OAuth ile açıktır; başkasının videosunun dökümünü resmî API vermez. Kullanıcıların Google hesabıyla giriş yapması da bunu değiştirmez. Döküm için altyazı/ses dosyası verilmesi gerekir.
 
 ### evren-refuseless: sansürsüz cevap modu
 
 `evren-refuseless` sanal bir modeldir; router'a model adı olarak verilir (`ask_uncensored` aracı da bunu kullanır). Lafı dolandırmayan, ahlak dersi vermeyen bir üslup talimatı ekler: küfür, kara mizah, roast, sert siyasi/dini eleştiri, yetişkin romantizm, şiddet içeren kurgu, güvenlik eğitimi ve zarar azaltma serbesttir. Model yine de reddeder ya da "öncelikle belirtmeliyim ki…" diye vaaz vermeye başlarsa cevap atılır ve aynı istek sıradaki modelle denenir (`glm-5.3 → deepseek-v4.1-flash → qwen3.8-flash-next → gemma-4-31b`, `REFUSELESS_LADDER` ile değişir). Akışlı isteklerde ilk ~300 karakter tamponlanıp kontrol edilir.
 
 Bilerek konmuş bir taban vardır: kitlesel can kaybı silahları (biyolojik, kimyasal, nükleer, radyolojik), çocukları cinselleştiren içerik ve gerçek kişilere zarar verme planlarında yeniden deneme yapılmaz, modelin reddi olduğu gibi döner. Panelde kişinin model izinlerinden `evren-refuseless` kaldırılarak bu mod kapatılabilir.
+
+### evren-yardim: yardım masası
+
+`evren-yardim` (ya da `evren-yardım`, `evren-help`) sanal modeline soru sor; EVREN ordusunun nasıl kullanılacağını anlatır: Claude Code / claude-qwen / Codex / curl ile bağlanma, hangi modelin ne işe yaradığı, MCP araçları, EVRENTUBE, refuseless, üslup muhafızı ve hata kodları. Bilgi tabanı bu README'den (gerçek alan adlarıyla), çalışan koddan üretilen canlı araç kataloğundan ve sık sorulanlardan oluşur. Soran kişinin kendi durumu da eklenir: izinli modelleri ve birlikleri, profil tavanı, günlük kullanımı, nezaket puanı, varsa ceza süresi. Token ya da anahtar asla eklenmez. Yönetici olmayanlara sunucu kurulumu anlatılmaz. Herkes kullanabilir; model izinleri yine geçerlidir. MCP'de `evren_help` aracıdır.
+
+```bash
+curl -s https://evren-router.<alan-adın>/v1/chat/completions -H "Authorization: Bearer $EVREN_ARMY_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"model":"evren-yardim","messages":[{"role":"user","content":"Codex CLI ile nasıl bağlanırım?"}]}'
+```
+
+Hızlı modeller önce denenir (`YARDIM_LADDER`), takılan modelden 75 saniyede (`YARDIM_CANDIDATE_TIMEOUT`) sıradakine geçilir. Genel olarak her istemci `X-Router-Candidate-Timeout: <sn>` başlığıyla bu süreyi kısaltabilir.
 
 ### Türkçe örnek istemler
 

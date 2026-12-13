@@ -19,7 +19,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import refuseless, auth as army_auth, config, mood, policy
+from . import refuseless, yardim, auth as army_auth, config, mood, policy
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("router")
@@ -245,13 +245,27 @@ def refuseless_plan(body: dict, path: str, who) -> policy.Plan:
                        {"floor": floor, "images": f.n_images, "est_tokens": f.est_tokens})
 
 
+def candidate_timeout(request: Request, plan: policy.Plan, stream: bool) -> float:
+    """Aday başına cevap-başlığı süresi. İstemci X-Router-Candidate-Timeout ile kısaltabilir (20-600 sn)."""
+    t = request.headers.get("x-router-candidate-timeout") or plan.features.get("timeout")
+    if t:
+        try:
+            return max(20.0, min(float(t), 600.0))
+        except ValueError:
+            pass
+    return float(os.environ.get("ROUTER_CANDIDATE_TIMEOUT_STREAM" if stream else "ROUTER_CANDIDATE_TIMEOUT",
+                                "45" if stream else "240"))
+
+
 async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan, profile: str):
     stream = bool(body.get("stream"))
     rl = profile == "refuseless"
     retry_refusal = rl and not plan.features.get("floor")
+    who = request.state.who
     if rl:
         body = refuseless.apply(body, path)
-    who = request.state.who
+    elif profile == "yardim":
+        body = yardim.apply(body, path, who)
     if stream and path == "/chat/completions" and "stream_options" not in body:
         body = {**body, "stream_options": {"include_usage": True}}
     tried: list[str] = []
@@ -265,8 +279,7 @@ async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan
         req = client.build_request("POST", path, json=payload, params=request.query_params,
                                    headers=upstream_headers(request, True))
         # son aday değilse cevap başlığı için süre sınırı: takılan modelden sıradakine geç
-        limit = None if model == plan.candidates[-1] else float(os.environ.get(
-            "ROUTER_CANDIDATE_TIMEOUT_STREAM" if stream else "ROUTER_CANDIDATE_TIMEOUT", "45" if stream else "240"))
+        limit = None if model == plan.candidates[-1] else candidate_timeout(request, plan, stream)
         try:
             r = await asyncio.wait_for(client.send(req, stream=True), limit)
         except asyncio.TimeoutError:
@@ -490,7 +503,8 @@ async def models(request: Request):
             data = r.json()
     except httpx.HTTPError as e:
         log.warning("upstream /models failed: %s", e)
-    virt = [virtual_card(k) for k in config.VIRTUAL_MODELS] + [virtual_card(refuseless.MODEL)]
+    virt = [virtual_card(k) for k in config.VIRTUAL_MODELS] + [virtual_card(refuseless.MODEL),
+                                                                virtual_card(yardim.MODEL)]
     data["data"] = virt + data.get("data", [])
     return data
 
@@ -506,14 +520,19 @@ def virtual_card(name: str) -> dict:
             "default_max_output_tokens": 16384,
             "capabilities": {"tools": True, "thinking": True, "vision": True, "response_format": True,
                              "stop": True, "seed": False, "top_k": False, "reasoning_effort": False},
-            "description": "doğrudan, sansürsüz cevap modu (ret/vaaz algılanırsa başka modelle yeniden dener)"
-            if name == refuseless.MODEL else f"hybrid router ({config.VIRTUAL_MODELS[name]})"}
+            "description": VIRTUAL_DESC.get(name) or f"hybrid router ({config.VIRTUAL_MODELS[name]})"}
+
+
+VIRTUAL_DESC = {
+    refuseless.MODEL: "doğrudan, sansürsüz cevap modu (ret/vaaz algılanırsa başka modelle yeniden dener)",
+    yardim.MODEL: "yardım masası: EVREN ordusu nasıl kullanılır (bağlanma, modeller, araçlar, hatalar, kendi izinlerin)",
+}
 
 
 @app.get("/v1/models/{model}")
 async def model_card(model: str, request: Request):
-    if model in config.VIRTUAL_MODELS or model == refuseless.MODEL:
-        return virtual_card(model)
+    if model in config.VIRTUAL_MODELS or model == refuseless.MODEL or yardim.is_yardim(model):
+        return virtual_card(yardim.MODEL if yardim.is_yardim(model) else model)
     return await _proxy(request, f"/models/{model}")
 
 
@@ -528,7 +547,8 @@ async def _proxy(request: Request, upstream_path: str):
         except ValueError:
             body = None
     model = requested_model(raw, ctype, body) if request.method == "POST" else None
-    if model and model not in config.VIRTUAL_MODELS and model != refuseless.MODEL and not who.model_ok(model):
+    if (model and model not in config.VIRTUAL_MODELS and model != refuseless.MODEL
+            and not yardim.is_yardim(model) and not who.model_ok(model)):
         return err(403, "army_model_forbidden", f"'{model}' modeline yetkin yok")
     if isinstance(body, dict) and upstream_path.rstrip("/") in ROUTABLE:
         blocked = await mood_gate(request, upstream_path.rstrip("/"), body)
@@ -541,6 +561,12 @@ async def _proxy(request: Request, upstream_path: str):
             if not plan.candidates:
                 return err(403, "army_model_forbidden", "refuseless'ın kullanabileceği modellerin hiçbirine yetkin yok")
             return await routed_call(request, upstream_path, body, plan, "refuseless")
+        if yardim.is_yardim(model):
+            plan = policy.Plan([c for c in order_candidates(list(yardim.LADDER)) if who.model_ok(c)], "yardim masasi",
+                               {"timeout": yardim.TIMEOUT})
+            if not plan.candidates:
+                return err(403, "army_model_forbidden", "yardım modunun kullanabileceği modellerin hiçbirine yetkin yok")
+            return await routed_call(request, upstream_path, body, plan, "yardim")
         prof = profile_for(request, model or "")
         if prof:
             plan = await policy.make_plan(body, upstream_path, prof, systemone_for(request))

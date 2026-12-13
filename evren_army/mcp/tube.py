@@ -96,6 +96,28 @@ async def _run(*args: str, timeout: int = 180, cwd: str | None = None) -> tuple[
     return p.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")
 
 
+# YouTube bot doğrulamasına takılan videolar: aynı engele defalarca çarpıp beklememek için
+# BLOCK_TTL boyunca yt-dlp hiç çağrılmaz (meta/yorum/kare/ses adımları anında geçilir).
+BLOCK_TTL = int(os.environ.get("TUBE_BLOCK_TTL", "1800"))
+_blocked: dict[str, float] = {}
+_BOT = "ERROR: Sign in to confirm you're not a bot"
+
+
+def _block_key(args: tuple[str, ...]) -> str | None:
+    url = next((a for a in args if a.startswith("http")), None)
+    return (yt_id(url) or url) if url else None
+
+
+async def _ytdlp(*args: str, timeout: int = 180, cwd: str | None = None) -> tuple[int, str, str]:
+    k = _block_key(args)
+    if k and _blocked.get(k, 0) > time.time():
+        return 1, "", _BOT + " (önbellek)"
+    code, out, err = await _run("yt-dlp", *args, timeout=timeout, cwd=cwd)
+    if k and code != 0 and ("not a bot" in err or "Sign in to confirm" in err):
+        _blocked[k] = time.time() + BLOCK_TTL
+    return code, out, err
+
+
 def _ytdlp_err(err: str) -> str:
     lines = [l for l in err.splitlines() if l.startswith("ERROR")]
     msg = (lines[-1] if lines else err.strip()[-300:])
@@ -109,8 +131,8 @@ def _ytdlp_err(err: str) -> str:
 
 
 async def ytdlp_info(url: str) -> dict:
-    code, out, err = await _run("yt-dlp", "--dump-single-json", "--skip-download", "--no-playlist",
-                                "--no-warnings", *YTDLP_EXTRA, url, timeout=90)
+    code, out, err = await _ytdlp("--dump-single-json", "--skip-download", "--no-playlist",
+                                "--no-warnings", *YTDLP_EXTRA, url, timeout=45)
     if code != 0:
         raise EvrenError(_ytdlp_err(err))
     return json.loads(out)
@@ -149,7 +171,7 @@ def group_cues(cues: list[tuple[float, str]], every: int = 30) -> str:
 
 async def ytdlp_subs(url: str, langs: str) -> tuple[str, str] | None:
     with tempfile.TemporaryDirectory() as d:
-        code, _, err = await _run("yt-dlp", "--skip-download", "--no-playlist", "--no-warnings",
+        code, _, err = await _ytdlp("--skip-download", "--no-playlist", "--no-warnings",
                                   "--write-subs", "--write-auto-subs", "--sub-langs", langs,
                                   "--sub-format", "vtt/best", "--convert-subs", "vtt", "-o", "s.%(ext)s",
                                   *YTDLP_EXTRA, url, timeout=120, cwd=d)
@@ -225,7 +247,7 @@ async def asr_file(path: Path, language: str | None = None) -> str:
 
 async def ytdlp_audio_transcript(url: str, language: str | None) -> str:
     with tempfile.TemporaryDirectory() as d:
-        code, _, err = await _run("yt-dlp", "--no-playlist", "--no-warnings", "-f", "bestaudio[filesize<200M]/bestaudio/best",
+        code, _, err = await _ytdlp("--no-playlist", "--no-warnings", "-f", "bestaudio[filesize<200M]/bestaudio/best",
                                   "--max-filesize", "300M", "-o", "a.%(ext)s", *YTDLP_EXTRA, url, timeout=600, cwd=d)
         files = list(Path(d).glob("a.*"))
         if code != 0 or not files:
@@ -237,7 +259,7 @@ async def ytdlp_frames(url: str, n: int = 8) -> list[str]:
     """Videodan eşit aralıklı n kare (data URI, 512px) çıkarır."""
     import base64
     with tempfile.TemporaryDirectory() as d:
-        code, _, err = await _run("yt-dlp", "--no-playlist", "--no-warnings", "-f",
+        code, _, err = await _ytdlp("--no-playlist", "--no-warnings", "-f",
                                   "worstvideo[height>=240][ext=mp4]/worst[ext=mp4]/worstvideo/worst",
                                   "--max-filesize", "300M", "-o", "v.%(ext)s", *YTDLP_EXTRA, url, timeout=600, cwd=d)
         files = list(Path(d).glob("v.*"))
@@ -330,7 +352,7 @@ async def yt_comments(vid: str, url: str, n: int) -> list[dict]:
             return out
         except EvrenError:
             pass
-    code, out, err = await _run("yt-dlp", "--skip-download", "--no-playlist", "--no-warnings", "--write-comments",
+    code, out, err = await _ytdlp("--skip-download", "--no-playlist", "--no-warnings", "--write-comments",
                                 "--extractor-args", f"youtube:max_comments={n},all,0;comment_sort=top",
                                 "--dump-single-json", *YTDLP_EXTRA, url, timeout=180)
     if code != 0:
@@ -489,6 +511,7 @@ async def _llm(system: str, user: Any, uncensored: bool, max_tokens: int = 6000,
     """Yazı üretimi: düşünme kapalı (bütçe cevaba gitsin). Boş cevapta başka modelle bir kez daha dener."""
     model = "evren-refuseless" if uncensored else "evren-router"
     headers = {"X-Router-Profile": profile} if profile and not uncensored else {}
+    headers["X-Router-Candidate-Timeout"] = os.environ.get("TUBE_CANDIDATE_TIMEOUT", "90")
     msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     data, h = await post_json("/chat/completions", {"model": model, "max_tokens": max_tokens, "thinking": False,
                                                     "messages": msgs}, headers=headers)

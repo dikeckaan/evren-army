@@ -5,4 +5,5 @@ RUN pip install --no-cache-dir "fastapi>=0.115" "uvicorn[standard]>=0.30" "httpx
 RUN useradd -m -u 1001 army
 WORKDIR /app
 COPY evren_army /app/evren_army
+COPY README.md /app/README.md
 USER army

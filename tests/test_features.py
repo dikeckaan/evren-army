@@ -90,4 +90,20 @@ check("dolu model sona alınır", router.order_candidates(["glm-5.3", "deepseek-
 router.BENCH["glm-5.3"] = 0
 check("süre bitince eski sıra", router.order_candidates(["glm-5.3", "deepseek-v4.1-flash"])[0] == "glm-5.3")
 
+# --- evren-yardim
+from evren_army import yardim  # noqa: E402
+from evren_army.auth import Principal  # noqa: E402
+check("yardım takma adları", yardim.is_yardim("evren-yardım") and yardim.is_yardim("evren-help")
+      and not yardim.is_yardim("glm-5.3"))
+_who = Principal(id=0, name="deneme", allowed_models={"glm-5.3"}, allowed_squads={"beyin"}, daily_tokens=1000)
+_sp = yardim.system_prompt(_who)
+check("yardım: kişinin durumu eklenir", all(x in _sp for x in ("deneme", "glm-5.3", "beyin", "1000")))
+check("yardım: canlı araç kataloğu", "tube_digest" in _sp and "evren_help" in _sp)
+check("yardım: README adresleri gerçek", "<alan-adın>" not in _sp)
+_c = yardim.apply({"messages": [{"role": "user", "content": "selam"}]}, "/chat/completions", _who)
+check("yardım: chat sistem mesajı", _c["messages"][0]["role"] == "system" and _c["messages"][1]["content"] == "selam")
+check("yardım: messages sistemi korunur", yardim.apply({"system": "kısa ol", "messages": []}, "/messages", _who)["system"].endswith("kısa ol"))
+check("yardım: responses talimatı", "evren-yardim" in yardim.apply({"input": "x"}, "/responses", _who)["instructions"])
+
 sys.exit(0 if ok else 1)
+

@@ -388,6 +388,16 @@ def register_muhafiz(m: FastMCP) -> None:
 
 def register_lojistik(m: FastMCP) -> None:
     @m.tool()
+    async def evren_help(
+        question: Annotated[str, Field(description="EVREN ordusuyla ilgili soru: nasıl bağlanırım, hangi model, bu hata ne demek, hangi araç…")],
+    ) -> str:
+        """evren-yardim: EVREN ordusunun nasıl kullanılacağını anlatan yardım masası. Bağlanma (Claude Code,
+        claude-qwen, Codex, curl), modeller ve router, MCP birlikleri/araçları, EVRENTUBE, refuseless, üslup
+        muhafızı, hata kodları ve sorananın kendi izinleri/kotası hakkında cevap verir."""
+        text, used = await _chat([{"role": "user", "content": question}], "evren-yardim", max_tokens=3000)
+        return f"[evren-yardim · {used}]\n{text}"
+
+    @m.tool()
     async def quota(model: str | None = None) -> dict:
         """Günlük kalan token kotası, eşzamanlılık sınırı ve sıfırlanma zamanı."""
         return await get_json("/quota", params={"model": model} if model else None)
