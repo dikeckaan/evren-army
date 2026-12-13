@@ -23,10 +23,10 @@ def _guard() -> str:
     return f"komuta:{CALLER_NAME.get() or 'admin'}"
 
 
-async def _op(name: str, **args) -> Any:
+async def _op(_op_name: str, /, **args) -> Any:
     actor = _guard()
     try:
-        return await komuta.run_op(name, {k: v for k, v in args.items() if v is not None}, actor)
+        return await komuta.run_op(_op_name, {k: v for k, v in args.items() if v is not None}, actor)
     except komuta.KomutaError as e:
         raise EvrenError(str(e)) from None
 

@@ -255,5 +255,41 @@ check("indirme: imzalı ama süre değiştirilmiş link reddedilir", _cm.resolve
 _ra = logging.getLogger("httpx").level if (logging := __import__("logging")) else 0
 check("loglar: httpx tam URL yazmaz", _ra >= logging.WARNING)
 
+# --- dayanıklı istemci ve tipli soru normalleştirme
+from evren_army.mcp.squads import _norm_questions  # noqa: E402
+_nq = _norm_questions({"iade": "İade istiyor mu?", "birim": {"criteria": {"a": "x"}}, "acil": ["düşük", "yüksek"]})
+check("decide: düz metin soru noul olur", _nq["iade"] == {"type": "noul", "instructions": "İade istiyor mu?"})
+check("decide: criteria dict -> choice, liste -> score", _nq["birim"]["type"] == "choice" and _nq["acil"]["type"] == "score")
+_txt = {"model": "glm-5.3", "messages": [{"role": "user", "content": "x"}]}
+_img = {"model": "gemma-4-31b", "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "d"}}]}]}
+_vid = {"model": "qwen3-vl-30b", "messages": [{"role": "user", "content": [{"type": "video_url", "video_url": {"url": "d"}}]}]}
+check("yedek model: metin", _cm._alt_model(_txt, {"glm-5.3"}) == "deepseek-v4.1-flash")
+check("yedek model: görsel görsel modele gider", _cm._alt_model(_img, {"gemma-4-31b"}) == "qwen3-vl-30b")
+check("yedek model: video ve sanal model değişmez", _cm._alt_model(_vid, set()) is None and _cm._alt_model({"model": "evren-router"}, set()) is None)
+
+
+async def _transport_test():
+    calls = []
+
+    class Fake(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, req):
+            b = __import__("json").loads(req.content)
+            calls.append(b["model"])
+            if len(calls) < 3:
+                return httpx.Response(503, json={"error": {"code": "model_capacity"}}, headers={"retry-after": "0"})
+            return httpx.Response(200, json={"ok": b["model"]})
+    orig = _cm.asyncio.sleep
+    _cm.asyncio.sleep = lambda *_a, **_k: orig(0)
+    try:
+        async with httpx.AsyncClient(transport=_cm.ResilientTransport(Fake()), base_url="http://x") as c:
+            r = await c.post("/v1/chat/completions", json=_txt)
+    finally:
+        _cm.asyncio.sleep = orig
+    return r, calls
+
+import httpx  # noqa: E402
+_tr, _tc = asyncio.run(_transport_test())
+check("dayanıklı istemci: 503'te tekrar dener ve yedek modele geçer", _tr.status_code == 200 and _tc[0] == "glm-5.3" and _tc[-1] == "deepseek-v4.1-flash")
+
 sys.exit(0 if ok else 1)
 

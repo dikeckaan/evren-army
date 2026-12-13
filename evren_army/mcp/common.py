@@ -5,6 +5,8 @@ import base64
 import re
 import contextvars
 import mimetypes
+import json
+import random
 import logging
 import os
 from pathlib import Path
@@ -46,6 +48,100 @@ async def _auth_hook(request: httpx.Request) -> None:
     request.headers["Authorization"] = f"Bearer {CALLER_TOKEN.get() or STDIO_TOKEN}"
 
 
+# ------------------------------------------------------------------ dayanıklı EVREN istemcisi
+# EVREN yoğunlukta hesap başına en fazla 4 eşzamanlı istek kabul eder (429) ve dolu modelde 503 döner.
+# Tüm araçlar bu katmandan geçer: eşzamanlılık sınırı + bekleyip yeniden deneme + aynı yetenekte modele geçiş.
+UPSTREAM_CONCURRENCY = int(os.environ.get("EVREN_MCP_CONCURRENCY", "3"))
+RETRY_PATHS = ("/chat/completions", "/responses", "/messages", "/audio/", "/ocr", "/embeddings", "/rerank",
+               "/systemone", "/moderations")
+TEXT_FALLBACK = ["glm-5.3", "deepseek-v4.1-flash", "qwen3.8-flash-next", "gemma-4-31b"]
+VISION_FALLBACK = ["gemma-4-31b", "qwen3-vl-30b", "deepseek-v4.1-flash", "qwen3.8-flash-next"]
+PER_MODEL_CONCURRENCY = int(os.environ.get("EVREN_MCP_MODEL_CONCURRENCY", "2"))  # EVREN: yoğunlukta model başına 2
+_sem: asyncio.Semaphore | None = None
+_model_sems: dict[str, asyncio.Semaphore] = {}
+log = logging.getLogger("evren.mcp")
+
+
+def _alt_model(body: dict, tried: set[str]) -> str | None:
+    """Dolu modelin yerine aynı yetenekte (metin / görsel) sıradaki model; video ve sanal modeller değişmez."""
+    model = body.get("model", "")
+    if not model or model.startswith("evren-"):
+        return None
+    blob = json.dumps(body.get("messages") or body.get("input") or "", ensure_ascii=False)
+    if '"video_url"' in blob:
+        return None
+    pool = VISION_FALLBACK if '"image_url"' in blob or '"input_image"' in blob else TEXT_FALLBACK
+    if model not in pool:
+        return None
+    return next((m for m in pool if m not in tried), None)
+
+
+class ResilientTransport(httpx.AsyncBaseTransport):
+    def __init__(self, inner: httpx.AsyncBaseTransport, attempts: int = 6):
+        self.inner, self.attempts = inner, attempts
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        global _sem
+        if request.method != "POST" or not any(p in request.url.path for p in RETRY_PATHS):
+            return await self.inner.handle_async_request(request)
+        if _sem is None:
+            _sem = asyncio.Semaphore(UPSTREAM_CONCURRENCY)
+        content = await request.aread()
+        body = None
+        if request.headers.get("content-type", "").startswith("application/json"):
+            try:
+                body = json.loads(content)
+            except ValueError:
+                body = None
+        tried: set[str] = {body.get("model")} if isinstance(body, dict) and body.get("model") else set()
+        resp = None
+        for i in range(self.attempts):
+            headers = httpx.Headers(request.headers)
+            if body is not None:
+                content = json.dumps(body, ensure_ascii=False).encode()
+                headers["content-length"] = str(len(content))
+            req = httpx.Request(request.method, request.url, headers=headers, content=content,
+                                extensions=request.extensions)
+            model = body.get("model", "") if isinstance(body, dict) else ""
+            msem = _model_sems.setdefault(model, asyncio.Semaphore(PER_MODEL_CONCURRENCY)) if model else None
+            try:
+                async with _sem:
+                    if msem:
+                        await msem.acquire()
+                    try:
+                        resp = await self.inner.handle_async_request(req)
+                        if resp.status_code not in (429, 502, 503, 504) or i == self.attempts - 1:
+                            return resp
+                        await resp.aread()
+                        await resp.aclose()
+                    finally:
+                        if msem:
+                            msem.release()
+            except (httpx.TimeoutException, httpx.NetworkError) as e:
+                # httpx zaman aşımı hatalarının metni boştur; kişiye anlamlı mesaj gitsin
+                if i >= 1:
+                    raise EvrenError(f"EVREN {request.url.path} isteği yanıt vermedi ({type(e).__name__}); filo "
+                                     "çok yoğun olabilir, biraz sonra tekrar deneyin") from None
+                log.warning("upstream %s %s, tekrar deneniyor", type(e).__name__, request.url.path)
+                await asyncio.sleep(3)
+                continue
+            text = resp.content[:300].decode("utf-8", "ignore")
+            # aynı model iki kez dolu dönerse aynı yetenekteki başka modele geç
+            if resp.status_code == 503 and i >= 1 and isinstance(body, dict) and (alt := _alt_model(body, tried)):
+                log.warning("%s dolu, %s modeline geçiliyor", body.get("model"), alt)
+                body["model"] = alt
+                tried.add(alt)
+            try:
+                wait = float(resp.headers.get("retry-after", "0"))
+            except ValueError:
+                wait = 0
+            wait = min(max(wait, 2 * 2 ** i), 30) + random.random()
+            log.warning("upstream %s %s (deneme %d): %s; %.0f sn sonra tekrar", resp.status_code,
+                        request.url.path, i + 1, text[:120], wait)
+            await asyncio.sleep(wait)
+        return resp
+
+
 def api() -> httpx.AsyncClient:
     global _client
     if _client is None:
@@ -53,6 +149,7 @@ def api() -> httpx.AsyncClient:
             base_url=config.ROUTER_URL,
             timeout=httpx.Timeout(600, connect=15),
             event_hooks={"request": [_auth_hook]},
+            transport=ResilientTransport(httpx.AsyncHTTPTransport()),
         )
     return _client
 

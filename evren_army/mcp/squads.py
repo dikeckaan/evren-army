@@ -375,7 +375,7 @@ def register_muhafiz(m: FastMCP) -> None:
         images: Annotated[list[str] | None, Field(description="Yalnız clef: en fazla 4 görsel")] = None,
     ) -> dict:
         """Tipli karar: metin üretmeden choice / score / noul sorularını olasılıklarıyla tek geçişte yanıtlar."""
-        payload: dict[str, Any] = {"model": model, "state": {"body": text}, "questions": questions}
+        payload: dict[str, Any] = {"model": model, "state": {"body": text}, "questions": _norm_questions(questions)}
         if images:
             payload["images"] = [await to_data_uri(i) for i in images]
         data, _ = await post_json("/systemone", payload)
@@ -389,6 +389,27 @@ def register_muhafiz(m: FastMCP) -> None:
             "label": {"type": "choice", "instructions": instruction, "criteria": labels}}})
         a = data["answers"]["label"]
         return {"label": a["choice"], "probabilities": a.get("probabilities"), "confidence": a.get("answer_confidence")}
+
+
+def _norm_questions(qs: dict) -> dict:
+    """Modellerin sık verdiği kısa biçimleri EVREN'in tipli soru şemasına çevirir:
+    "Soru?" -> noul (evet/hayır/bilinmiyor); {"criteria": {...}} -> choice; {"criteria": [...]} -> score."""
+    out = {}
+    for k, q in (qs or {}).items():
+        if isinstance(q, str):
+            q = {"type": "noul", "instructions": q}
+        elif isinstance(q, list):
+            q = {"type": "score", "instructions": str(k), "criteria": q}
+        elif isinstance(q, dict):
+            q = dict(q)
+            q.setdefault("instructions", q.pop("question", None) or q.pop("soru", None) or str(k))
+            if "type" not in q:
+                c = q.get("criteria")
+                q["type"] = "choice" if isinstance(c, dict) else "score" if isinstance(c, list) else "noul"
+        out[str(k)] = q
+    if not out:
+        raise EvrenError("en az bir soru gerekli")
+    return out
 
 
 # =================================================================== LOJISTIK (ops)
