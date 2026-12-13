@@ -1,0 +1,26 @@
+name: evren-army
+services:
+  router:
+    build: .
+    image: evren-army:latest
+    container_name: evren-router
+    command: uvicorn evren_army.router:app --host 0.0.0.0 --port 8790 --proxy-headers
+    env_file: .env
+    volumes: ["./data:/data"]
+    ports: ["127.0.0.1:8790:8790"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8790/health')"]
+      interval: 30s
+  mcp:
+    image: evren-army:latest
+    container_name: evren-mcp
+    command: python -m evren_army.mcp.run --http --port 8791
+    env_file: .env
+    environment:
+      ROUTER_URL: http://router:8790/v1
+      HOST_DATA_DIR: /home/ubuntu/evren-army/data
+    volumes: ["./data:/data"]
+    ports: ["127.0.0.1:8791:8791"]
+    depends_on: [router]
+    restart: unless-stopped

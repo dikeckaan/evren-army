@@ -1,0 +1,265 @@
+"""EVREN Router: OpenAI/Anthropic compatible gateway in front of the EVREN LLM API.
+
+- Virtual models evren-router / -economy / -quality are planned by policy.make_plan
+- Concrete models are passed through untouched (still get fallback-free proxying)
+- Every other /v1/* endpoint is proxied transparently (embeddings, ocr, audio, ...)
+- Upstream EVREN key never leaves this process; clients use ARMY_TOKEN
+"""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import logging
+import os
+import time
+from collections import Counter, deque
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+
+from . import config, policy
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+log = logging.getLogger("router")
+
+RETRY_STATUS = {429, 500, 502, 503, 504}
+RETRY_400_CODES = {"feature_not_enabled", "endpoint_mismatch", "context_length_exceeded"}
+HOP = {"host", "content-length", "authorization", "x-api-key", "connection", "accept-encoding",
+       "x-router-profile", "transfer-encoding"}
+PASS_RESP = ("x-evren", "x-request-id", "retry-after", "x-ratelimit")
+
+app = FastAPI(title="EVREN Router", version="1.0")
+client: httpx.AsyncClient | None = None
+STATS = {"started": time.time(), "routed": Counter(), "reasons": Counter(), "fallbacks": 0,
+         "requests": 0, "recent": deque(maxlen=50)}
+DECISION_LOG = os.path.join(config.DATA_DIR, "router-decisions.jsonl")
+
+
+def upstream_headers(req: Request | None = None, json_body: bool = False) -> dict:
+    h = {}
+    if req is not None:
+        h = {k: v for k, v in req.headers.items() if k.lower() not in HOP}
+    h["Authorization"] = f"Bearer {config.EVREN_API_KEY}"
+    if json_body:
+        h["content-type"] = "application/json"
+    return h
+
+
+def resp_headers(r: httpx.Response) -> dict:
+    return {k: v for k, v in r.headers.items() if k.lower().startswith(PASS_RESP)}
+
+
+@app.on_event("startup")
+async def startup():
+    global client
+    if not config.EVREN_API_KEY:
+        log.error("EVREN_API_KEY is empty - upstream calls will fail")
+    if not config.ARMY_TOKEN:
+        raise RuntimeError("ARMY_TOKEN must be set")
+    os.makedirs(config.DATA_DIR, exist_ok=True)
+    client = httpx.AsyncClient(base_url=config.EVREN_BASE_URL,
+                               timeout=httpx.Timeout(600, connect=15, read=600))
+    asyncio.create_task(refresh_fleet())
+
+
+async def refresh_fleet():
+    """Pull real context/capabilities from model cards."""
+    for name in list(policy.FLEET):
+        try:
+            r = await client.get(f"/models/{name}", headers=upstream_headers())
+            if r.status_code != 200:
+                continue
+            card = r.json()
+            caps = card.get("capabilities") or {}
+            spec = policy.FLEET[name]
+            spec["ctx"] = card.get("context_length") or spec["ctx"]
+            if "tools" in caps:
+                spec["tools"] = bool(caps["tools"])
+            vis = [caps.get(k) for k in ("vision", "image_input") if caps.get(k) is not None]
+            if vis:
+                spec["vision"] = any(vis)
+            if caps.get("video_input") is not None:
+                spec["video"] = bool(caps["video_input"])
+        except Exception as e:
+            log.warning("fleet refresh %s: %s", name, e)
+    log.info("fleet: %s", json.dumps(policy.FLEET))
+
+
+@app.middleware("http")
+async def auth(request: Request, call_next):
+    if request.url.path in ("/health",):
+        return await call_next(request)
+    tok = request.headers.get("authorization", "").removeprefix("Bearer ").strip() \
+        or request.headers.get("x-api-key", "").strip()
+    if not hmac.compare_digest(tok.encode(), config.ARMY_TOKEN.encode()):
+        return JSONResponse({"error": {"message": "invalid army token", "code": "unauthorized"}}, 401)
+    return await call_next(request)
+
+
+@app.get("/health")
+async def health():
+    return {"ok": True}
+
+
+async def call_systemone(payload: dict) -> dict:
+    r = await client.post("/systemone", json=payload, headers=upstream_headers(), timeout=20)
+    r.raise_for_status()
+    return r.json()
+
+
+def record(plan: policy.Plan, chosen: str, tried: list[str], status: int, path: str, dt: float):
+    STATS["requests"] += 1
+    STATS["routed"][chosen] += 1
+    STATS["reasons"][plan.reason.split(" -> ")[0].split(" ")[0]] += 1
+    if len(tried) > 1:
+        STATS["fallbacks"] += 1
+    rec = {"t": round(time.time()), "path": path, "model": chosen, "tried": tried, "status": status,
+           "reason": plan.reason, "cls": plan.classification, "features": plan.features,
+           "ms": int(dt * 1000)}
+    STATS["recent"].append(rec)
+    try:
+        with open(DECISION_LOG, "a") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _should_retry(r: httpx.Response, body_bytes: bytes | None) -> bool:
+    if r.status_code in RETRY_STATUS:
+        return True
+    if r.status_code == 400 and body_bytes:
+        try:
+            code = json.loads(body_bytes).get("error", {}).get("code")
+        except Exception:
+            return False
+        return code in RETRY_400_CODES
+    return False
+
+
+async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan, profile: str):
+    stream = bool(body.get("stream"))
+    tried: list[str] = []
+    t0 = time.time()
+    last: httpx.Response | None = None
+    last_bytes = b""
+    for model in plan.candidates:
+        tried.append(model)
+        payload = policy.adjust_body(body, model)
+        req = client.build_request("POST", path, json=payload, params=request.query_params,
+                                   headers=upstream_headers(request, True))
+        try:
+            r = await client.send(req, stream=True)
+        except httpx.HTTPError as e:
+            log.warning("upstream error %s on %s", e, model)
+            continue
+        if r.status_code >= 400:
+            data = await r.aread()
+            await r.aclose()
+            last, last_bytes = r, data
+            if _should_retry(r, data) and model != plan.candidates[-1]:
+                log.info("fallback from %s (%s)", model, r.status_code)
+                continue
+            break
+        hdrs = resp_headers(r) | {
+            "X-Router-Model": model,
+            "X-Router-Reason": plan.reason.encode("ascii", "replace").decode(),
+            "X-Router-Tried": ",".join(tried),
+        }
+        record(plan, model, tried, r.status_code, path, time.time() - t0)
+        if stream:
+            async def gen(resp=r):
+                try:
+                    async for chunk in resp.aiter_raw():
+                        yield chunk
+                finally:
+                    await resp.aclose()
+            return StreamingResponse(gen(), status_code=r.status_code, headers=hdrs,
+                                     media_type=r.headers.get("content-type", "text/event-stream"))
+        data = await r.aread()
+        await r.aclose()
+        return Response(data, status_code=r.status_code, headers=hdrs,
+                        media_type=r.headers.get("content-type", "application/json"))
+    record(plan, tried[-1] if tried else "-", tried, last.status_code if last else 502, path, time.time() - t0)
+    if last is not None:
+        return Response(last_bytes, status_code=last.status_code, headers=resp_headers(last)
+                        | {"X-Router-Tried": ",".join(tried)}, media_type="application/json")
+    raise HTTPException(502, "all upstream candidates failed")
+
+
+def profile_for(request: Request, model: str) -> str | None:
+    if model not in config.VIRTUAL_MODELS:
+        return None
+    return request.headers.get("x-router-profile") or config.VIRTUAL_MODELS[model] or config.DEFAULT_PROFILE
+
+
+ROUTABLE = {"/chat/completions", "/responses", "/messages"}
+
+
+@app.post("/router/explain")
+async def explain(request: Request):
+    """Dry-run: show which model would be picked, without calling it."""
+    body = await request.json()
+    prof = profile_for(request, body.get("model", "evren-router")) or config.DEFAULT_PROFILE
+    plan = await policy.make_plan(body, "/chat/completions", prof, call_systemone)
+    return {"candidates": plan.candidates, "reason": plan.reason, "features": plan.features,
+            "classification": plan.classification, "profile": prof}
+
+
+@app.get("/router/stats")
+async def stats():
+    return {"uptime_s": int(time.time() - STATS["started"]), "requests": STATS["requests"],
+            "fallbacks": STATS["fallbacks"], "by_model": STATS["routed"], "by_reason": STATS["reasons"],
+            "recent": list(STATS["recent"])[-15:], "fleet": policy.FLEET}
+
+
+@app.get("/v1/models")
+async def models(request: Request):
+    r = await client.get("/models", headers=upstream_headers())
+    data = r.json() if r.status_code == 200 else {"object": "list", "data": []}
+    virt = [{"id": k, "object": "model", "owned_by": "evren-army", "task": "chat",
+             "modalities": ["text", "image", "video"], "description": f"hybrid router ({v})"}
+            for k, v in config.VIRTUAL_MODELS.items()]
+    data["data"] = virt + data.get("data", [])
+    return data
+
+
+async def _proxy(request: Request, upstream_path: str):
+    raw = await request.body()
+    ctype = request.headers.get("content-type", "")
+    if request.method == "POST" and "json" in ctype and raw:
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and upstream_path.rstrip("/") in ROUTABLE:
+            model = body.get("model", "")
+            prof = profile_for(request, model)
+            if prof:
+                plan = await policy.make_plan(body, upstream_path, prof, call_systemone)
+                return await routed_call(request, upstream_path, body, plan, prof)
+            plan = policy.Plan([model], "explicit model")
+            return await routed_call(request, upstream_path, body, plan, "explicit")
+    req = client.build_request(request.method, upstream_path, content=raw,
+                               params=request.query_params, headers=upstream_headers(request))
+    r = await client.send(req, stream=True)
+    hdrs = resp_headers(r)
+    if "event-stream" in r.headers.get("content-type", ""):
+        async def gen():
+            try:
+                async for c in r.aiter_raw():
+                    yield c
+            finally:
+                await r.aclose()
+        return StreamingResponse(gen(), status_code=r.status_code, headers=hdrs,
+                                 media_type=r.headers["content-type"])
+    data = await r.aread()
+    await r.aclose()
+    return Response(data, status_code=r.status_code, headers=hdrs,
+                    media_type=r.headers.get("content-type"))
+
+
+@app.api_route("/v1/{path:path}", methods=["GET", "POST", "DELETE", "PUT", "PATCH"])
+async def proxy_v1(path: str, request: Request):
+    return await _proxy(request, "/" + path)

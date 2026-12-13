@@ -1,0 +1,230 @@
+# EVREN Ordusu (evren-army)
+
+**EVREN LLM API** (Savunma Sanayiinin Yapay Zeka EVREN'i, `evren.ssyz.org.tr`) üzerine kurulu iki parçalı bir sistem:
+
+1. **Router LLM**: OpenAI ve Anthropic uyumlu bir geçit. Gelen isteğe bakar, görev türüne ve zorluğuna göre EVREN filosundaki en uygun modeli seçer. Model doluysa yedeğe geçer.
+2. **MCP ordusu**: Claude Code, Codex, Claude Desktop, Cursor gibi MCP destekleyen istemcilere 6 birlikte toplam 22 araç sunar. Bu araçlarla akıl yürütme, görüntü/video/OCR, ses, kalıcı hafıza (RAG), içerik güvenliği ve tipli karar işleri yapılır.
+
+Bütün modeller yurt içindeki bare-metal H200 kümesinde çalışır. EVREN API anahtarı yalnızca sunucuda tutulur; istemciler ayrı bir **ordu token'ı** (`ARMY_TOKEN`) ile bağlanır.
+
+> **Türkçe yazabilir miyim?** Evet. Araç açıklamaları Türkçe yazıldı, filodaki modeller (glm-5.3, deepseek, qwen, gemma) Türkçe'yi iyi anlıyor. Router'ın sınıflandırıcısı `laya` da EVREN'in Türkçe ince ayarlı karar modeli. Claude veya Codex'e Türkçe "şu PDF'i OCR'la ve özetle" yazdığında doğru aracı seçer. Gömme modeli `qwen3-embedding-8b` de Türkçe gömme ölçütü TR-TEB'de birinci sırada.
+
+---
+
+## Mimari
+
+```
+ Mac: Claude Code / Codex / Claude Desktop
+        │  HTTPS + Bearer ARMY_TOKEN
+        ▼
+ Cloudflare Tunnel ──► evren-mcp    :8791   /ordu/mcp, /beyin/mcp, /goz/mcp ...
+                  └──► evren-router :8790   /v1/chat/completions, /v1/responses, /v1/messages ...
+                                │  Bearer EVREN_API_KEY
+                                ▼
+                     evren-llmapi.ssyz.org.tr/v1  (14 model)
+```
+
+MCP sunucuları EVREN'e doğrudan değil, router üzerinden gider. Böylece anahtar tek bir yerde kalır, her çağrı aynı yönlendirme ve yedekleme mantığından geçer ve tüm istekler istatistiğe yazılır.
+
+## Router nasıl karar veriyor? (hibrit)
+
+Sanal model adları: `evren-router` (dengeli), `evren-router-economy`, `evren-router-quality`. İstersen `X-Router-Profile: economy|balanced|quality` başlığıyla da seçebilirsin. Somut bir model adı (`glm-5.3` gibi) yazarsan istek olduğu gibi iletilir.
+
+**1. Kurallar (model çağrısı yapılmaz):**
+
+| Durum | Model |
+|---|---|
+| Video var | `qwen3-vl-30b` |
+| Görsel + araç çağrısı ya da kalite profili | `deepseek-v4.1-flash` |
+| 4'ten fazla görsel | `qwen3-vl-30b` |
+| Görsel | `gemma-4-31b` |
+| ~200K token'dan uzun bağlam | `deepseek-v4.1-flash` (1M pencere) |
+| Çok kısa sohbet ("merhaba") | `qwen3.8-flash-next` |
+
+**2. Sınıflandırıcı:** Kalan isteklerde son kullanıcı mesajı `laya` modeline (`/v1/systemone`, metin üretmez, çok ucuz) gönderilir. Laya tek geçişte iki şey döner: görev türü (`kod / akil / yazi / sohbet`) ve zorluk puanı (0-2). Bu iki değerden kademe hesaplanır:
+
+| Kademe | Sıra (ilk model + yedekler) | Ne zaman |
+|---|---|---|
+| 1 | `qwen3.8-flash-next` → `gemma-4-31b` → `deepseek-v4.1-flash` | basit sorular, yazı, hızlı iş |
+| 2 | `deepseek-v4.1-flash` → `glm-5.3` → `qwen3.8-flash-next` | orta kod/analiz, araç kullanan ajanlar |
+| 3 | `glm-5.3` → `deepseek-v4.1-flash` → `qwen3.8-flash-next` | zor akıl yürütme, mimari, ispat |
+
+Profil kademeyi bir basamak indirir (`economy`) ya da çıkarır (`quality`). Sınıflandırıcıya ulaşılamazsa sezgisel bir yedek kural kullanılır.
+
+**3. Dayanıklılık:**
+- 429, 5xx, `feature_not_enabled` veya `context_length_exceeded` gelirse sıradaki modele geçilir. Akışlı yanıtta bu geçiş ilk bayttan önce yapılır.
+- Bağlama sığmayan ya da gereken modaliteyi desteklemeyen modeller adaylardan önceden elenir.
+- Düşünen modellerde `max_tokens < 2048` ise 4096'ya çıkarılır, böylece düşünme bütçesi tükenip yanıt boş dönmez.
+
+Her yanıtta `X-Router-Model`, `X-Router-Reason` ve `X-Router-Tried` başlıkları bulunur. `POST /router/explain` hangi modelin neden seçileceğini modeli çağırmadan gösterir. `GET /router/stats` istatistikleri verir. Bütün kararlar `data/router-decisions.jsonl` dosyasına yazılır.
+
+Router şu uçları da **olduğu gibi** iletir: `/v1/embeddings`, `/v1/ocr`, `/v1/rerank`, `/v1/systemone`, `/v1/audio/*`, `/v1/moderations`, `/v1/models`, `/v1/quota` ve diğerleri.
+
+## MCP ordusu: 6 birlik, 22 araç
+
+Her birlik kendi uç noktasında tek başına çalışır (`/<birlik>/mcp`). `/ordu/mcp` hepsini birden sunar.
+
+| Birlik | Araçlar | Ne işe yarar |
+|---|---|---|
+| **beyin** | `ask`, `council`, `deep_think`, `explain_route`, `count_tokens` | Router üzerinden soru sorar. `council` aynı soruyu 3 modele paralel sorar, `glm-5.3` hakem olarak cevapları karşılaştırıp tek bir nihai cevap verir (ikinci görüş almak ve halüsinasyonu azaltmak için). `deep_think` amiral modelle uzun düşünme yapar. |
+| **goz** | `see`, `watch_video`, `ocr` | Ekran görüntüsü, grafik, fatura ve el yazısını yorumlar. Video anlar. PDF ve taranmış belgeden metin, tablo ve bbox'lı düzen çıkarır (`dots-ocr`, `deepseek-ocr-2`). |
+| **ses** | `transcribe`, `speak` | Ses kaydını metne ya da SRT altyazıya çevirir (`qwen3-asr-1.7b`). Metni 48 kHz Türkçe sese çevirir (`voxcpm2`; sesler: deniz, ece, emre, kaan). |
+| **hafiza** | `memorize`, `recall`, `ask_memory`, `collections`, `forget` | Kalıcı vektör hafıza. Metni parçalara bölüp `qwen3-embedding-8b` ile vektörleştirir ve SQLite'a yazar. Arama sonuçlarını `qwen3-reranker-8b` ile yeniden sıralar. `ask_memory` kaynak göstererek RAG cevabı üretir. |
+| **muhafiz** | `moderate`, `decide`, `classify` | İçerik güvenliği (`qwen3-guard-4b`, ücretsiz). `laya` / `clef` ile metin üretmeden tipli karar verir: choice, score ve evet/hayır olasılığı. Talep yönlendirme, aciliyet ve risk puanlama için kullanılır. |
+| **lojistik** | `quota`, `list_models`, `model_card`, `router_stats` | Günlük kota, model fiyatları ve yetenekleri, router istatistikleri. |
+
+**Dosya girdileri:** Araçlar üç tür girdi kabul eder:
+- sunucudaki `data/` klasöründe bir yol, örneğin `inbox/fatura.pdf`
+- bir `http(s)` URL'si
+- bir `data:` URI
+
+`speak` ürettiği ses dosyasını `data/out/` klasörüne kaydeder.
+
+### Türkçe örnek istemler
+
+- "evren ordusuyla `inbox/bilanco.pdf` dosyasını OCR'la, tabloları çıkar ve `bilanco` koleksiyonuna hafızala"
+- "bilanco koleksiyonuna sor: 2025 dönen varlıklar ne kadar?"
+- "Bu mimari kararı konseye danış: Kafka mı, NATS mı?"
+- "Şu müşteri mesajını sınıflandır: birim (fatura/teknik/satış), aciliyet ve iptal riski"
+- "Bu paragrafı ece sesiyle mp3 yap"
+- "Bugün ne kadar kotam kaldı, router en çok hangi modeli kullandı?"
+
+---
+
+## Kurulum (sunucu)
+
+```bash
+git clone https://github.com/dikeckaan/evren-army.git && cd evren-army
+cp .env.example .env && chmod 600 .env
+# .env: EVREN_API_KEY=evren_llm_...   ARMY_TOKEN=$(openssl rand -hex 24)
+mkdir -p data/inbox data/out
+docker compose up -d --build
+```
+
+İlk kullanımdan önce EVREN kullanım şartlarını bir kez onaylaman gerekir. Bunu iki yoldan yapabilirsin: `evren.ssyz.org.tr/playground` sayfasındaki anahtar kutusu ya da `GET /v1/terms/status` ve ardından `POST /v1/terms/accept {"version": N}`. Onay yoksa API `403 terms_not_accepted` döner.
+
+Servisler yalnızca `127.0.0.1` adresine bağlanır: router `8790`, MCP `8791`. Dışarıya Cloudflare Tunnel üzerinden açılır. Tunnel panelinde iki **Public Hostname** ekle:
+
+| Hostname | Hedef |
+|---|---|
+| `evren-mcp.<alan-adın>` | `http://localhost:8791` |
+| `evren-router.<alan-adın>` | `http://localhost:8790` |
+
+Bu tablo `cloudflared` konteynerinin `network_mode: host` ile çalıştığını varsayar. Böyle değilse hedefe sunucunun IP adresini yaz.
+
+Test:
+
+```bash
+curl -s https://evren-router.<alan-adın>/v1/chat/completions \
+  -H "Authorization: Bearer $ARMY_TOKEN" -H "Content-Type: application/json" \
+  -d '{"model":"evren-router","messages":[{"role":"user","content":"Merhaba!"}]}' -D - | grep -i x-router
+```
+
+## Mac'e bağlama
+
+Önce token'ı ortam değişkenine koy (`~/.zshrc`):
+
+```bash
+export EVREN_ARMY_TOKEN="<ARMY_TOKEN>"
+```
+
+### Claude Code
+
+```bash
+claude mcp add --scope user --transport http evren \
+  https://evren-mcp.<alan-adın>/ordu/mcp \
+  --header "Authorization: Bearer $EVREN_ARMY_TOKEN"
+```
+
+Daha az araç yüklemek istersen tek tek birlik ekleyebilirsin, örneğin `.../goz/mcp` ve `.../hafiza/mcp`.
+
+İstersen Claude Code'u doğrudan EVREN modelleriyle, router üzerinden de çalıştırabilirsin:
+
+```bash
+ANTHROPIC_BASE_URL=https://evren-router.<alan-adın> \
+ANTHROPIC_AUTH_TOKEN=$EVREN_ARMY_TOKEN \
+ANTHROPIC_MODEL=evren-router \
+ANTHROPIC_DEFAULT_OPUS_MODEL=evren-router-quality \
+ANTHROPIC_DEFAULT_SONNET_MODEL=evren-router \
+ANTHROPIC_DEFAULT_HAIKU_MODEL=evren-router-economy \
+CLAUDE_CODE_SUBAGENT_MODEL=evren-router \
+CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 claude
+```
+
+### Codex CLI (`~/.codex/config.toml`)
+
+```toml
+# MCP ordusu
+[mcp_servers.evren]
+url = "https://evren-mcp.<alan-adın>/ordu/mcp"
+bearer_token_env_var = "EVREN_ARMY_TOKEN"
+
+# Codex'in kendisini EVREN router ile çalıştırmak için (isteğe bağlı)
+[model_providers.evren]
+name = "EVREN Router"
+base_url = "https://evren-router.<alan-adın>/v1"
+env_key = "EVREN_ARMY_TOKEN"
+wire_api = "responses"
+
+[profiles.evren]
+model_provider = "evren"
+model = "evren-router"
+```
+
+Codex'i EVREN router ile başlatmak için `codex --profile evren` kullan.
+
+### Claude Desktop / Cursor (yalnız stdio destekleyenler)
+
+`claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "evren": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://evren-mcp.<alan-adın>/ordu/mcp",
+               "--header", "Authorization: Bearer ${EVREN_ARMY_TOKEN}"],
+      "env": { "EVREN_ARMY_TOKEN": "<ARMY_TOKEN>" }
+    }
+  }
+}
+```
+
+### Sunucudaki Claude Code (stdio)
+
+```bash
+claude mcp add --scope user evren -- docker exec -i evren-mcp python -m evren_army.mcp.run ordu
+```
+
+---
+
+## Geliştirme
+
+```
+evren_army/
+  config.py        ortam değişkenleri
+  policy.py        hibrit yönlendirme: kurallar + laya sınıflandırıcı + yedek sıraları
+  router.py        FastAPI geçidi (yönlendirme, yedekleme, akış, şeffaf proxy)
+  mcp/common.py    router istemcisi, medya yükleme, dosya güvenliği
+  mcp/squads.py    6 birlik, 22 araç
+  mcp/run.py       stdio ya da HTTP (tek uygulamada /<birlik>/mcp + bearer)
+tests/test_policy.py
+```
+
+```bash
+docker run --rm -v $PWD:/app -w /app -e PYTHONPATH=/app -e ARMY_TOKEN=x evren-army python tests/test_policy.py
+```
+
+Filo bilgisi (`policy.FLEET`), router açılırken `/v1/models/{id}` kartlarından güncellenir. Yeni bir model eklemek için `FLEET` ve `LADDERS` tablolarına bir satır eklemen yeterli.
+
+## Güvenlik notları
+
+- `EVREN_API_KEY` yalnızca router konteynerinde bulunur. İstemciler ve MCP sunucuları yalnızca `ARMY_TOKEN` bilir.
+- Token karşılaştırması sabit zamanlıdır (`hmac.compare_digest`). Token'sız istek `401` alır.
+- Dosya araçları yalnızca `data/` altını okuyabilir (yol kaçışına karşı korumalı) ve 50 MB sınırı vardır.
+- Token'ı sızdırırsan `.env` içinde yenisini üret ve `docker compose up -d` çalıştır. Kullanım EVREN kredinden düşer.
+- Kota bilgisi: tüm anahtarlar için ortak günlük 25M token ve 500K TPM. Hafta içi 09:00-18:00 arası fiyatlar ×2 uygulanır.
+
+## Lisans
+
+MIT
