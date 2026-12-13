@@ -166,6 +166,18 @@ async def call_systemone(payload: dict, key: str | None = None) -> dict:
     return r.json()
 
 
+def chat_for(request: Request):
+    key = getattr(request.state, "evren_key", None)
+
+    async def call(payload: dict) -> dict:
+        r = await client.post("/chat/completions", json=payload, headers=upstream_headers(key=key), timeout=30)
+        r.raise_for_status()
+        data = r.json()
+        account(request, payload["model"], *usage_of(data))
+        return data
+    return call
+
+
 def systemone_for(request: Request):
     key = getattr(request.state, "evren_key", None)
     return lambda payload: call_systemone(payload, key)
@@ -284,7 +296,7 @@ async def mood_gate(request: Request, path: str, body: dict):
     text = mood.human_text(body)
     if len(text) < 2:
         return None
-    m = await mood.measure(text, systemone_for(request))
+    m = await mood.measure(text, systemone_for(request), chat_for(request), deep=st.get("mood_deep") == "1")
     pen = mood.penalty(m)
     block = st["mood_block"] == "1" and mood.should_block(m, who.kindness)
     if st["mood_measure"] == "1" or block:

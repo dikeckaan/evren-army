@@ -88,6 +88,7 @@ svg text{fill:var(--muted);font-size:10px;font-family:var(--font)}
       <div class="chips">
         <label class="chip"><input type="checkbox" id="s_measure" onchange="saveSettings()"> Puanlama açık</label>
         <label class="chip"><input type="checkbox" id="s_block" onchange="saveSettings()"> Küfürbazları kapıdan çevir</label>
+        <label class="chip" title="Şüpheli mesajları ikinci aşamada bir sohbet modeline yorumlatır (örtülü/Osmanlıca hakaretler). Yalnız şüpheli mesajlarda çalışır."><input type="checkbox" id="s_deep" onchange="saveSettings()"> Derin denetim (örtülü hakaretler)</label>
         <span id="s_env" class="tag" style="display:none">.env içinde MOOD_GUARD=off: tamamen kapalı</span>
       </div>
       <div class="grid2"><div><label>Hazır cevap (boşsa varsayılan)</label><input id="s_reply" onchange="saveSettings()"></div></div>
@@ -180,7 +181,7 @@ async function load(){
   const [usage,audit]=await Promise.all([api('/api/usage?days=14'),api('/api/audit')]);
   renderChart(usage);renderAudit(audit);
   const [st,ev]=await Promise.all([api('/api/settings'),api('/api/mood')]);
-  $('#s_measure').checked=st.mood_measure==='1';$('#s_block').checked=st.mood_block==='1';
+  $('#s_measure').checked=st.mood_measure==='1';$('#s_block').checked=st.mood_block==='1';$('#s_deep').checked=st.mood_deep==='1';
   if(document.activeElement!==$('#s_reply')){$('#s_reply').value=st.mood_reply||'';$('#s_reply').placeholder=st.default_reply}
   $('#s_env').style.display=st.env_enabled?'none':'';
   renderMood(ev);
@@ -197,7 +198,7 @@ function renderMood(ev){
     :'<tr><td colspan="7" class="muted">Olay yok, herkes kibar.</td></tr>';
 }
 async function saveSettings(){
-  await api('/api/settings',{method:'PUT',body:JSON.stringify({mood_measure:$('#s_measure').checked?'1':'0',mood_block:$('#s_block').checked?'1':'0',mood_reply:$('#s_reply').value.trim()})});
+  await api('/api/settings',{method:'PUT',body:JSON.stringify({mood_measure:$('#s_measure').checked?'1':'0',mood_block:$('#s_block').checked?'1':'0',mood_deep:$('#s_deep').checked?'1':'0',mood_reply:$('#s_reply').value.trim()})});
   toast('Muhafız ayarları kaydedildi');
 }
 async function resetKind(id){await api('/api/users/'+id+'/reset-kindness',{method:'POST'});toast('Puan sıfırlandı');load()}

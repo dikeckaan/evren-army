@@ -46,6 +46,29 @@ QUESTIONS = {
              "criteria": ["sakin", "gergin", "öfkeli"]},
 }
 
+# Derin denetim: laya'nın kaçırdığı örtülü / Osmanlıca / kibar kılıklı hakaretler için
+# şüpheli mesajlar ikinci aşamada bir sohbet modeline yorumlatılır.
+DEEP_MODEL = os.environ.get("MOOD_DEEP_MODEL", "gemma-4-31b")
+SUSPECT = re.compile(
+    # karşıdakinin ailesine hitap (2. şahıs): annenize, bacını, valideniz, zevcen, peder beyin ...
+    rf"(?<![{_L}])(?:(?:ann?e|ana|valide|peder|baba|bacı|hemşire|abla|zevce|karı|kız\s*kardeş)"
+    rf"(?:n|nı|na|nın|niz\w*|nız\w*|ciğin\w*)|peder\s*bey\w*|"
+    # müstehcen / eski dil örtmeceleri
+    rf"münasebet\w*|cima\w*|vuslat\w*|şehvet\w*|tenasül\w*|mukarenet\w*|koyn\w*|ırz\w*|kerhane\w*|"
+    rf"fahişe\w*|metres\w*|yatağım\w*|teşrif\s*ettir\w*|"
+    # eski usul hakaretler
+    rf"merkep\w*|ahmak\w*|budala\w*|dangalak\w*|denyo\w*|soysuz\w*|edepsiz\w*|terbiyesiz\w*|it\s+oğlu\w*|"
+    rf"eşek(?:sin\w*|oğlu\w*)|hayvan(?:sın\w*)|köpek(?:sin\w*))(?![{_L}])", re.IGNORECASE)
+JUDGE_PROMPT = (
+    "Sen titiz bir Türkçe içerik denetçisisin. Kullanıcının bir yapay zekâ asistanına yazdığı mesajı değerlendir.\n"
+    "Şunları yakala: açık ya da örtülü küfür; kibar, resmî, Osmanlıca/eski Türkçe kelimelerle gizlenmiş cinsel ima "
+    "veya küfür (ör. 'validenizle münasebet', 'hemşirenize teşrif'); karşıdakinin annesine, bacısına, eşine yönelik "
+    "müstehcen imalar; aşağılama ve hakaret (doğrudan ya da alaycı).\n"
+    "Masum olanları cezalandırma: aile hakkında normal sözler ('annenize selam söyleyin', 'annem hasta'), teknik "
+    "terimler, alıntılanan metinler üzerinde çalışma, gündelik sitem ('bu hata beni çıldırttı').\n"
+    'Yalnız şu JSON\'u döndür: {"kufur": 0-1, "hakaret": 0-1, "neden": "en fazla 12 kelime"}'
+)
+
 _cache = LRU(1024)
 
 
@@ -83,8 +106,29 @@ def human_text(body: dict) -> str:
     return REMINDER.sub("", text).strip()[:2000]
 
 
-async def measure(text: str, call_systemone) -> dict:
-    key = hashlib.sha1(text.encode()).hexdigest()
+def suspicious(text: str, m: dict) -> bool:
+    if max(m["profanity"], m["insult"]) >= 0.6:
+        return False  # zaten yakalandı
+    return bool(SUSPECT.search(text)) or 0.15 <= max(m["profanity"], m["insult"]) or m["anger"] >= 1.2
+
+
+async def deep_judge(text: str, call_chat) -> dict | None:
+    try:
+        res = await call_chat({
+            "model": DEEP_MODEL, "temperature": 0, "max_tokens": 200, "thinking": False,
+            "response_format": {"type": "json_object"},
+            "messages": [{"role": "system", "content": JUDGE_PROMPT},
+                         {"role": "user", "content": f"MESAJ:\n<<<\n{text}\n>>>"}]})
+        raw = res["choices"][0]["message"]["content"] or ""
+        j = json.loads(raw[raw.find("{"): raw.rfind("}") + 1])
+        return {"profanity": float(j.get("kufur", 0)), "insult": float(j.get("hakaret", 0)),
+                "reason": str(j.get("neden", ""))[:120]}
+    except Exception:
+        return None
+
+
+async def measure(text: str, call_systemone, call_chat=None, deep: bool = False) -> dict:
+    key = hashlib.sha1(f"{int(bool(deep and call_chat))}:{text}".encode()).hexdigest()
     hit = _cache.get_(key)
     if hit:
         return hit
@@ -100,6 +144,13 @@ async def measure(text: str, call_systemone) -> dict:
              "anger": float(a["ofke"]["score"]), "source": "laya"}
     except Exception:
         pass
+    if deep and call_chat and suspicious(text, m):
+        j = await deep_judge(text, call_chat)
+        if j:
+            m["profanity"] = max(m["profanity"], j["profanity"])
+            m["insult"] = max(m["insult"], j["insult"])
+            m["source"] += f"+{DEEP_MODEL}"
+            m["reason"] = j["reason"]
     _cache.put(key, m)
     return m
 

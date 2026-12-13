@@ -238,7 +238,7 @@ def audit_log(limit: int = 50) -> list[dict]:
 
 # ------------------------------------------------------------------ settings & mood
 
-SETTING_DEFAULTS = {"mood_measure": "1", "mood_block": "1", "mood_reply": ""}
+SETTING_DEFAULTS = {"mood_measure": "1", "mood_block": "1", "mood_deep": "1", "mood_reply": ""}
 
 
 def get_settings() -> dict:
