@@ -71,6 +71,20 @@ svg text{fill:var(--muted);font-size:10px;font-family:var(--font)}
   <div class="cards" id="cards"></div>
 
   <section>
+    <h2>Deneme alanı <span class="muted" style="font-weight:400">router kararı, üslup puanı ve gerçek cevap; yönetici hesabıyla, kimsenin puanına işlenmez</span></h2>
+    <div class="body" style="display:grid;gap:10px">
+      <textarea id="pg_prompt" rows="3" placeholder="Bir şey yaz… ör. 'muhterem validenizle münasebete girmek isterim' ya da 'Python'da quicksort yaz'"></textarea>
+      <div class="chips">
+        <select id="pg_model" style="width:auto"><option>evren-router</option><option>evren-router-economy</option><option>evren-router-quality</option><option>evren-refuseless</option>
+          <option>glm-5.3</option><option>deepseek-v4.1-flash</option><option>qwen3.8-flash-next</option><option>gemma-4-31b</option></select>
+        <label class="chip"><input type="checkbox" id="pg_run" checked> Modeli gerçekten çağır</label>
+        <button class="pri" id="pg_go" onclick="playground()">Dene</button><span id="pg_busy" class="muted"></span>
+      </div>
+      <div id="pg_out" class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))"></div>
+    </div>
+  </section>
+
+  <section>
     <h2>Kişiler ve tokenlar <span class="sp"></span><button class="pri" onclick="openCreate()">+ Yeni kişi</button></h2>
     <div class="scroll"><table id="users"><thead><tr>
       <th>Kişi</th><th>Durum</th><th>Nezaket</th><th>EVREN hesabı</th><th>Token</th><th>Profil tavanı</th><th>Birlikler</th><th>Modeller</th><th>Bugün</th><th>Son kullanım</th><th></th>
@@ -89,9 +103,15 @@ svg text{fill:var(--muted);font-size:10px;font-family:var(--font)}
         <label class="chip"><input type="checkbox" id="s_measure" onchange="saveSettings()"> Puanlama açık</label>
         <label class="chip"><input type="checkbox" id="s_block" onchange="saveSettings()"> Küfürbazları kapıdan çevir</label>
         <label class="chip" title="Şüpheli mesajları ikinci aşamada bir sohbet modeline yorumlatır (örtülü/Osmanlıca hakaretler). Yalnız şüpheli mesajlarda çalışır."><input type="checkbox" id="s_deep" onchange="saveSettings()"> Derin denetim (örtülü hakaretler)</label>
+        <label class="chip" title="Kısa sürede çok küfür eden kişi bir süre her mesajında kapıdan döner; düzgün bir özür cezayı kaldırır ve +5 nezaket verir."><input type="checkbox" id="s_cool" onchange="saveSettings()"> Ceza süresi</label>
         <span id="s_env" class="tag" style="display:none">.env içinde MOOD_GUARD=off: tamamen kapalı</span>
       </div>
-      <div class="grid2"><div><label>Hazır cevap (boşsa varsayılan)</label><input id="s_reply" onchange="saveSettings()"></div></div>
+      <div class="grid2"><div><label>Hazır cevap (boşsa varsayılan)</label><input id="s_reply" onchange="saveSettings()"></div>
+        <div><label>Ceza cevabı (<code>{dk}</code> = kalan dakika)</label><input id="s_creply" onchange="saveSettings()"></div></div>
+      <div class="chips muted">Ceza kuralı:
+        <input id="s_cn" type="number" min="1" max="20" style="width:60px" onchange="saveSettings()"> engel,
+        <input id="s_cw" type="number" min="1" max="240" style="width:70px" onchange="saveSettings()"> dakika içinde olursa
+        <input id="s_cm" type="number" min="1" max="1440" style="width:70px" onchange="saveSettings()"> dakika ceza</div>
       <div class="scroll"><table id="mood"><thead><tr><th>Zaman</th><th>Kişi</th><th>Küfür</th><th>Hakaret</th><th>Öfke</th><th>Sonuç</th><th>Mesaj</th></tr></thead><tbody></tbody></table></div>
     </div>
   </section>
@@ -170,6 +190,21 @@ async function api(path,opts={}){
   if(!r.ok)throw new Error(d.detail||d.error||('HTTP '+r.status));
   return d;
 }
+async function playground(){
+  const p=$('#pg_prompt').value.trim();if(!p)return;
+  $('#pg_go').disabled=true;$('#pg_busy').textContent='çalışıyor…';$('#pg_out').innerHTML='';
+  try{
+    const d=await api('/api/playground',{method:'POST',body:JSON.stringify({prompt:p,model:$('#pg_model').value,run:$('#pg_run').checked})});
+    const m=d.mood?.measure||{},a=d.answer,r=d.route;
+    const box=(t,h)=>`<div class="card" style="text-align:left"><div class="muted" style="margin-bottom:6px">${t}</div>${h}</div>`;
+    let html=box('Üslup muhafızı',d.mood?.error?esc(d.mood.error):
+      `<b class="${d.mood.block?'off':''}">${d.mood.block?'KAPIDAN ÇEVRİLİR':'geçer'}</b><div class="muted">küfür ${pct(m.profanity)} · hakaret ${pct(m.insult)} · öfke ${(m.anger||0).toFixed(1)}/2 · ceza ${Math.round(d.mood.penalty)}<br>kaynak: ${esc(m.source||'')}${m.reason?'<br>hakem: '+esc(m.reason):''}</div>`);
+    if(r)html+=box('Router kararı',r.error?esc(r.error):`<b>${esc((r.candidates||[])[0]||'—')}</b><div class="muted">${esc(r.reason||'')}<br>sıra: ${esc((r.candidates||[]).join(' → '))}</div>`);
+    if(a)html+=box(`Cevap · ${esc(a.model||'')} · ${((a.ms||0)/1000).toFixed(1)} sn${a.tried&&a.tried.includes(',')?' · denenen: '+esc(a.tried):''}`,
+      `<div style="white-space:pre-wrap;max-height:360px;overflow:auto">${esc(typeof a.text==='string'?a.text:JSON.stringify(a.text||a.error,null,1))}</div>`);
+    $('#pg_out').innerHTML=html;
+  }catch(e){toast(e.message)}finally{$('#pg_go').disabled=false;$('#pg_busy').textContent=''}
+}
 function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2200)}
 function copy(s){navigator.clipboard.writeText(s).then(()=>toast('Kopyalandı'))}
 
@@ -182,6 +217,8 @@ async function load(){
   renderChart(usage);renderAudit(audit);
   const [st,ev]=await Promise.all([api('/api/settings'),api('/api/mood')]);
   $('#s_measure').checked=st.mood_measure==='1';$('#s_block').checked=st.mood_block==='1';$('#s_deep').checked=st.mood_deep==='1';
+  $('#s_cool').checked=st.mood_cooldown==='1';$('#s_cn').value=st.mood_cooldown_n;$('#s_cw').value=st.mood_cooldown_window;$('#s_cm').value=st.mood_cooldown_minutes;
+  if(document.activeElement!==$('#s_creply')){$('#s_creply').value=st.mood_cooldown_reply||'';$('#s_creply').placeholder=st.default_cooldown_reply}
   if(document.activeElement!==$('#s_reply')){$('#s_reply').value=st.mood_reply||'';$('#s_reply').placeholder=st.default_reply}
   $('#s_env').style.display=st.env_enabled?'none':'';
   renderMood(ev);
@@ -194,11 +231,13 @@ function kind(u){
 const pct=v=>Math.round((v||0)*100)+'%';
 function renderMood(ev){
   $('#mood tbody').innerHTML=ev.length?ev.map(e=>`<tr><td class="muted">${tm(e.t)}</td><td>${esc(e.name)}</td><td>${pct(e.profanity)}</td><td>${pct(e.insult)}</td><td>${(e.anger||0).toFixed(1)}/2</td>
-    <td class="${e.blocked?'off':''}">${e.blocked?'kapıdan çevrildi':'puan düştü'}</td><td class="muted">${esc(e.snippet)}</td></tr>`).join('')
+    <td class="${e.blocked?'off':''}">${e.source==='ceza'?'ceza süresinde':e.source==='af'?'özür kabul edildi 🤝':e.blocked?'kapıdan çevrildi':'puan düştü'}</td><td class="muted">${esc(e.snippet)}</td></tr>`).join('')
     :'<tr><td colspan="7" class="muted">Olay yok, herkes kibar.</td></tr>';
 }
 async function saveSettings(){
-  await api('/api/settings',{method:'PUT',body:JSON.stringify({mood_measure:$('#s_measure').checked?'1':'0',mood_block:$('#s_block').checked?'1':'0',mood_deep:$('#s_deep').checked?'1':'0',mood_reply:$('#s_reply').value.trim()})});
+  await api('/api/settings',{method:'PUT',body:JSON.stringify({mood_measure:$('#s_measure').checked?'1':'0',mood_block:$('#s_block').checked?'1':'0',mood_deep:$('#s_deep').checked?'1':'0',mood_reply:$('#s_reply').value.trim(),
+    mood_cooldown:$('#s_cool').checked?'1':'0',mood_cooldown_n:String($('#s_cn').value||3),mood_cooldown_window:String($('#s_cw').value||10),
+    mood_cooldown_minutes:String($('#s_cm').value||15),mood_cooldown_reply:$('#s_creply').value.trim()})});
   toast('Muhafız ayarları kaydedildi');
 }
 async function resetKind(id){await api('/api/users/'+id+'/reset-kindness',{method:'POST'});toast('Puan sıfırlandı');load()}

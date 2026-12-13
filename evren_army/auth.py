@@ -238,7 +238,10 @@ def audit_log(limit: int = 50) -> list[dict]:
 
 # ------------------------------------------------------------------ settings & mood
 
-SETTING_DEFAULTS = {"mood_measure": "1", "mood_block": "1", "mood_deep": "1", "mood_reply": ""}
+SETTING_DEFAULTS = {"mood_measure": "1", "mood_block": "1", "mood_deep": "1", "mood_reply": "",
+                    # ceza süresi: pencere içinde N engel -> M dakika her mesaj kapıdan döner (özür affettirir)
+                    "mood_cooldown": "1", "mood_cooldown_n": "3", "mood_cooldown_window": "10",
+                    "mood_cooldown_minutes": "15", "mood_cooldown_reply": ""}
 
 
 def get_settings() -> dict:
@@ -247,8 +250,18 @@ def get_settings() -> dict:
     return d
 
 
+SETTING_RANGES = {"mood_cooldown_n": (1, 20), "mood_cooldown_window": (1, 240), "mood_cooldown_minutes": (1, 1440)}
+
+
 def set_settings(actor: str, values: dict) -> dict:
-    for k, v in values.items():
+    for k, v in list(values.items()):
+        if k in SETTING_RANGES:
+            lo, hi = SETTING_RANGES[k]
+            try:
+                values[k] = v = str(min(hi, max(lo, int(float(v)))))
+            except (TypeError, ValueError):
+                values.pop(k)
+                continue
         if k in SETTING_DEFAULTS:
             db().execute("INSERT INTO settings(k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, str(v)))
     audit(actor, "settings", "mood", str({k: v for k, v in values.items() if k in SETTING_DEFAULTS}))
@@ -267,6 +280,28 @@ def record_mood(user_id: int, m: dict, pen: float, blocked: bool, text: str) -> 
                      (int(time.time()), user_id, m["profanity"], m["insult"], m["anger"], pen, int(blocked),
                       m.get("source", ""), text[:160]))
     return new
+
+
+def cooldown_left(user_id: int, st: dict) -> int:
+    """Kişi ceza süresindeyse kalan saniye, değilse 0. Son 'af' olayından önceki engeller sayılmaz."""
+    if st.get("mood_cooldown") != "1":
+        return 0
+    now = int(time.time())
+    n, win, mins = int(st["mood_cooldown_n"]), int(st["mood_cooldown_window"]) * 60, int(st["mood_cooldown_minutes"]) * 60
+    af = db().execute("SELECT MAX(t) FROM mood_events WHERE user_id=? AND source='af'", (user_id,)).fetchone()[0] or 0
+    ts = [r[0] for r in db().execute(
+        "SELECT t FROM mood_events WHERE user_id=? AND blocked=1 AND source!='ceza' AND t>? AND t>? ORDER BY t DESC LIMIT ?",
+        (user_id, af, now - win - mins, n))]
+    if len(ts) < n or ts[0] - ts[-1] > win:
+        return 0
+    return max(0, ts[0] + mins - now)
+
+
+def mood_note(user_id: int, source: str, text: str, kindness_bonus: float = 0) -> None:
+    db().execute("INSERT INTO mood_events VALUES (?,?,?,?,?,?,?,?,?)",
+                 (int(time.time()), user_id, 0, 0, 0, 0, 1 if source == "ceza" else 0, source, text[:160]))
+    if kindness_bonus:
+        db().execute("UPDATE users SET kindness=MIN(100, COALESCE(kindness,100)+?) WHERE id=?", (kindness_bonus, user_id))
 
 
 def mood_events(limit: int = 50) -> list[dict]:

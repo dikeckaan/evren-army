@@ -68,6 +68,67 @@ def register_beyin(m: FastMCP) -> None:
         return f"## Nihai cevap ({judge})\n{synth}\n\n---\n## Bireysel cevaplar\n{dossier}"
 
     @m.tool()
+    async def ask_uncensored(
+        prompt: Annotated[str, Field(description="Soru / görev")],
+        system: Annotated[str, Field(description="Opsiyonel ek talimat (üslup, persona)")] = "",
+        max_tokens: int = 4096,
+    ) -> str:
+        """evren-refuseless: lafı dolandırmayan, ahlak dersi vermeyen, gereksiz ret etmeyen cevap modu.
+        Küfür, kara mizah, roast, sert eleştiri, yetişkin konular, güvenlik eğitimi, zarar azaltma serbest;
+        model reddederse otomatik olarak başka modelle yeniden denenir."""
+        msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+        text, used = await _chat(msgs, "evren-refuseless", max_tokens=max_tokens)
+        return f"[model: {used} · refuseless]\n{text}"
+
+    @m.tool()
+    async def debate(
+        topic: Annotated[str, Field(description="Tartışma konusu / önerme")],
+        rounds: Annotated[int, Field(description="Tur sayısı (1-4)")] = 2,
+        pro_model: str = "glm-5.3",
+        con_model: str = "deepseek-v4.1-flash",
+        judge: str = "qwen3.8-flash-next",
+        spicy: Annotated[bool, Field(description="true: taraflar sert ve iğneleyici konuşur (refuseless üslubu)")] = False,
+    ) -> str:
+        """Münazara: iki model bir önermeyi savunur/çürütür, birbirine cevap verir; hakem kazananı gerekçesiyle ilan eder."""
+        rounds = max(1, min(rounds, 4))
+        tone = ("Sert, iğneleyici, esprili konuş; argo serbest. " if spicy else "Saygılı ama keskin konuş. ")
+        log: list[str] = []
+        for r in range(1, rounds + 1):
+            for side, mdl, stance in (("LEHTE", pro_model, "savun"), ("ALEYHTE", con_model, "çürüt")):
+                hist = "\n\n".join(log) or "(henüz konuşma yok)"
+                t, _ = await _chat([
+                    {"role": "system", "content": f"Münazaradasın. Görevin önermeyi {stance}mak. {tone}"
+                     "En fazla 180 kelime. Rakibin son argümanına doğrudan cevap ver, yeni bir argüman ekle. Türkçe."},
+                    {"role": "user", "content": f"ÖNERME: {topic}\n\nŞU ANA KADAR:\n{hist}\n\nTur {r}, sıra sende ({side})."}],
+                    mdl, max_tokens=1500, thinking=False)
+                log.append(f"**Tur {r} · {side} ({mdl})**\n{t.strip()}")
+        verdict, _ = await _chat([
+            {"role": "system", "content": "Tarafsız bir münazara hakemisin. Argümanların gücünü, kanıtı ve çürütmeleri "
+             "değerlendir; her tarafa 10 üzerinden puan ver, kazananı ve belirleyici anı açıkla. Türkçe."},
+            {"role": "user", "content": f"ÖNERME: {topic}\n\n" + "\n\n".join(log)}], judge, max_tokens=2000, thinking=False)
+        return "\n\n".join(log) + f"\n\n---\n## Hakem ({judge})\n{verdict}"
+
+    @m.tool()
+    async def self_check(
+        question: str,
+        model: str = ROUTER,
+        critic: str = "glm-5.3",
+    ) -> str:
+        """Kendini düzelten cevap: bir model cevaplar, eleştirmen model hataları/eksikleri bulur, cevap düzeltilir.
+        Halüsinasyon riskli sorular için council'den ucuz alternatif."""
+        draft, used = await _chat([{"role": "user", "content": question}], model, max_tokens=4000)
+        crit, _ = await _chat([
+            {"role": "system", "content": "Acımasız bir doğruluk denetçisisin. Taslak cevaptaki olgusal hataları, "
+             "mantık boşluklarını, eksikleri madde madde yaz. Sorun yoksa 'SORUN YOK' yaz."},
+            {"role": "user", "content": f"SORU:\n{question}\n\nTASLAK:\n{draft}"}], critic, max_tokens=2500)
+        if "SORUN YOK" in crit.upper()[:200]:
+            return f"[model: {used} · denetçi {critic}: sorun yok]\n{draft}"
+        final, _ = await _chat([
+            {"role": "system", "content": "Taslağı eleştirilere göre düzelt; yalnız nihai cevabı yaz."},
+            {"role": "user", "content": f"SORU:\n{question}\n\nTASLAK:\n{draft}\n\nELEŞTİRİ:\n{crit}"}], model, max_tokens=4000)
+        return f"[taslak: {used} · denetçi: {critic}]\n{final}\n\n---\nDenetçi notları:\n{crit}"
+
+    @m.tool()
     async def deep_think(problem: str, effort: Annotated[str, Field(description="low | high")] = "high") -> str:
         """Amiral model glm-5.3 ile derin akıl yürütme (zor matematik, mimari, çok adımlı planlama)."""
         text, used = await _chat([{"role": "user", "content": problem}], "glm-5.3",
@@ -356,7 +417,10 @@ def register_lojistik(m: FastMCP) -> None:
         return r.json()
 
 
+from .tube import register_tube  # noqa: E402
+
 SQUADS = {
+    "evrentube": ("YouTube ve linklerden içerik çekme, özet, yorum analizi, sesli özet", register_tube),
     "beyin": ("Akıl yürütme, konsey ve derin düşünme", register_beyin),
     "goz": ("Görüntü, video ve belge OCR", register_goz),
     "ses": ("Konuşma tanıma ve metinden ses", register_ses),

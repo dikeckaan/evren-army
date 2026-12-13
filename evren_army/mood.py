@@ -78,6 +78,10 @@ JUDGE_PROMPT = (
     'Yalnız şu JSON\'u döndür: {"kufur": 0-1, "hakaret": 0-1, "neden": "en fazla 12 kelime"}'
 )
 
+APOLOGY = re.compile(r"(özür dilerim|özür diliyorum|kusura bakma|affedersin|afedersin|pardon|haklısın,? (kaba|ileri)|"
+                     r"sorry|i apologi[sz]e|my bad|entschuldigung|désolé|perdón|извини)", re.I)
+COOLDOWN_REPLY = "Ceza sahasındasın. {dk} dakika sonra gel ya da önce düzgünce bir özür dile."
+
 _cache = LRU(1024)
 
 

@@ -19,7 +19,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import auth as army_auth, config, mood, policy
+from . import refuseless, auth as army_auth, config, mood, policy
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("router")
@@ -97,7 +97,7 @@ async def auth(request: Request, call_next):
     who = await asyncio.to_thread(army_auth.authenticate, army_auth.token_from_headers(request.headers))
     if who is None:
         return JSONResponse({"error": {"message": "geçersiz ya da devre dışı ordu token'ı", "code": "unauthorized"}}, 401)
-    if request.url.path.startswith("/router/stats") and not who.admin:
+    if request.url.path.startswith(("/router/stats", "/router/mood-check")) and not who.admin:
         return err(403, "forbidden", "yalnız yönetici")
     if who.daily_tokens and request.method == "POST":
         used = await asyncio.to_thread(who.tokens_today)
@@ -214,8 +214,27 @@ def _should_retry(r: httpx.Response, body_bytes: bytes | None) -> bool:
     return False
 
 
+def refuseless_plan(body: dict, path: str, who) -> policy.Plan:
+    f = policy.extract_features(body, path)
+    cands = list(refuseless.LADDER)
+    if f.has_video:
+        cands = ["qwen3-vl-30b"] + [c for c in cands if policy.FLEET.get(c, {}).get("video")]
+    elif f.n_images:
+        cands = [c for c in cands if policy.FLEET.get(c, {}).get("vision")]
+    if f.est_tokens > 200_000:
+        cands = [c for c in cands if policy.FLEET.get(c, {}).get("ctx", 0) > f.est_tokens * 1.1]
+    cands = [c for c in cands if who.model_ok(c)]
+    floor = refuseless.floor_hit(f.text)
+    return policy.Plan(cands, "refuseless" + (" (taban: yeniden deneme yok)" if floor else ""),
+                       {"floor": floor, "images": f.n_images, "est_tokens": f.est_tokens})
+
+
 async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan, profile: str):
     stream = bool(body.get("stream"))
+    rl = profile == "refuseless"
+    retry_refusal = rl and not plan.features.get("floor")
+    if rl:
+        body = refuseless.apply(body, path)
     who = request.state.who
     if stream and path == "/chat/completions" and "stream_options" not in body:
         body = {**body, "stream_options": {"include_usage": True}}
@@ -228,8 +247,14 @@ async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan
         payload = policy.adjust_body(body, model)
         req = client.build_request("POST", path, json=payload, params=request.query_params,
                                    headers=upstream_headers(request, True))
+        # son aday değilse cevap başlığı için süre sınırı: takılan modelden sıradakine geç
+        limit = None if model == plan.candidates[-1] else float(os.environ.get(
+            "ROUTER_CANDIDATE_TIMEOUT_STREAM" if stream else "ROUTER_CANDIDATE_TIMEOUT", "45" if stream else "240"))
         try:
-            r = await client.send(req, stream=True)
+            r = await asyncio.wait_for(client.send(req, stream=True), limit)
+        except asyncio.TimeoutError:
+            log.warning("upstream timeout (%ss) on %s, sıradaki aday", limit, model)
+            continue
         except httpx.HTTPError as e:
             log.warning("upstream error %s on %s", e, model)
             continue
@@ -247,6 +272,52 @@ async def routed_call(request: Request, path: str, body: dict, plan: policy.Plan
             "X-Router-Tried": ",".join(tried),
             "X-Army-Evren-Account": getattr(request.state, "key_source", "-"),
         }
+        last_candidate = model == plan.candidates[-1]
+        if stream and retry_refusal and not last_candidate:
+            # ilk ~300 karakteri tampona al; ret/vaaz ise bu modeli bırakıp sıradakine geç
+            head, it = b"", r.aiter_raw()
+            done = False
+            try:
+                while len(refuseless.stream_text(head)) < 300:
+                    head += await it.__anext__()
+            except StopAsyncIteration:
+                done = True
+            if refuseless.refused(refuseless.stream_text(head)):
+                await r.aclose()
+                log.info("refuseless: %s reddetti, sıradaki model", model)
+                continue
+            hdrs["X-Router-Tried"] = ",".join(tried)
+            record(plan, model, tried, r.status_code, path, time.time() - t0, who.name)
+
+            async def gen_rl(resp=r, mdl=model, head=head, it=it, done=done):
+                su = StreamUsage()
+                try:
+                    su.feed(head)
+                    yield head
+                    if not done:
+                        async for chunk in it:
+                            su.feed(chunk)
+                            yield chunk
+                finally:
+                    await resp.aclose()
+                    account(request, mdl, su.i, su.o)
+            return StreamingResponse(gen_rl(), status_code=r.status_code, headers=hdrs,
+                                     media_type=r.headers.get("content-type", "text/event-stream"))
+        if not stream and retry_refusal and not last_candidate:
+            data = await r.aread()
+            await r.aclose()
+            try:
+                parsed = json.loads(data)
+                account(request, model, *usage_of(parsed))
+                if refuseless.refused(refuseless.output_text(parsed)):
+                    log.info("refuseless: %s reddetti, sıradaki model", model)
+                    continue
+            except ValueError:
+                pass
+            hdrs["X-Router-Tried"] = ",".join(tried)
+            record(plan, model, tried, r.status_code, path, time.time() - t0, who.name)
+            return Response(data, status_code=r.status_code, headers=hdrs,
+                            media_type=r.headers.get("content-type", "application/json"))
         record(plan, model, tried, r.status_code, path, time.time() - t0, who.name)
         if stream:
             async def gen(resp=r, mdl=model):
@@ -298,7 +369,24 @@ async def mood_gate(request: Request, path: str, body: dict):
     text = mood.human_text(body)
     if len(text) < 2:
         return None
-    m = await mood.measure(text, systemone_for(request), chat_for(request), deep=st.get("mood_deep") == "1")
+    left = await asyncio.to_thread(army_auth.cooldown_left, who.id, st) if st["mood_block"] == "1" else 0
+    m = None
+    if left:
+        if mood.APOLOGY.search(text):
+            m = await mood.measure(text, systemone_for(request), chat_for(request), deep=st.get("mood_deep") == "1")
+            if not mood.should_block(m, who.kindness):
+                await asyncio.to_thread(army_auth.mood_note, who.id, "af", text, 5)
+                log.info("mood: %s özür diledi, ceza kalktı", who.name)
+                left = 0
+        if left:
+            await asyncio.to_thread(army_auth.mood_note, who.id, "ceza", text)
+            reply = (st.get("mood_cooldown_reply") or mood.COOLDOWN_REPLY).replace("{dk}", str(max(1, round(left / 60))))
+            data, ctype = mood.canned(path, bool(body.get("stream")), reply)
+            return Response(data, status_code=200, media_type=ctype,
+                            headers={"X-Router-Model": mood.MODEL_NAME, "X-Router-Reason": "mood-cooldown",
+                                     "X-Army-Cooldown-Seconds": str(left)})
+        return None  # özür kabul edildi; bu mesaj geçsin
+    m = m or await mood.measure(text, systemone_for(request), chat_for(request), deep=st.get("mood_deep") == "1")
     pen = mood.penalty(m)
     block = st["mood_block"] == "1" and mood.should_block(m, who.kindness)
     if st["mood_measure"] == "1" or block:
@@ -334,6 +422,17 @@ async def explain(request: Request):
             "classification": plan.classification, "profile": prof}
 
 
+@app.post("/router/mood-check")
+async def mood_check(request: Request):
+    """Yönetici deneme alanı: bir metnin üslup ölçümü (kimseye işlenmez)."""
+    body = await request.json()
+    text = str(body.get("text", ""))[:4000]
+    st = await asyncio.to_thread(army_auth.get_settings)
+    m = await mood.measure(text, systemone_for(request), chat_for(request), deep=st.get("mood_deep") == "1")
+    kind = float(body.get("kindness", 100))
+    return {"measure": m, "penalty": mood.penalty(m), "block": mood.should_block(m, kind)}
+
+
 @app.get("/router/stats")
 async def stats():
     return {"uptime_s": int(time.time() - STATS["started"]), "requests": STATS["requests"],
@@ -350,7 +449,7 @@ async def models(request: Request):
             data = r.json()
     except httpx.HTTPError as e:
         log.warning("upstream /models failed: %s", e)
-    virt = [virtual_card(k) for k in config.VIRTUAL_MODELS]
+    virt = [virtual_card(k) for k in config.VIRTUAL_MODELS] + [virtual_card(refuseless.MODEL)]
     data["data"] = virt + data.get("data", [])
     return data
 
@@ -366,12 +465,13 @@ def virtual_card(name: str) -> dict:
             "default_max_output_tokens": 16384,
             "capabilities": {"tools": True, "thinking": True, "vision": True, "response_format": True,
                              "stop": True, "seed": False, "top_k": False, "reasoning_effort": False},
-            "description": f"hybrid router ({config.VIRTUAL_MODELS[name]})"}
+            "description": "doğrudan, sansürsüz cevap modu (ret/vaaz algılanırsa başka modelle yeniden dener)"
+            if name == refuseless.MODEL else f"hybrid router ({config.VIRTUAL_MODELS[name]})"}
 
 
 @app.get("/v1/models/{model}")
 async def model_card(model: str, request: Request):
-    if model in config.VIRTUAL_MODELS:
+    if model in config.VIRTUAL_MODELS or model == refuseless.MODEL:
         return virtual_card(model)
     return await _proxy(request, f"/models/{model}")
 
@@ -387,12 +487,19 @@ async def _proxy(request: Request, upstream_path: str):
         except ValueError:
             body = None
     model = requested_model(raw, ctype, body) if request.method == "POST" else None
-    if model and model not in config.VIRTUAL_MODELS and not who.model_ok(model):
+    if model and model not in config.VIRTUAL_MODELS and model != refuseless.MODEL and not who.model_ok(model):
         return err(403, "army_model_forbidden", f"'{model}' modeline yetkin yok")
     if isinstance(body, dict) and upstream_path.rstrip("/") in ROUTABLE:
         blocked = await mood_gate(request, upstream_path.rstrip("/"), body)
         if blocked is not None:
             return blocked
+        if refuseless.is_refuseless(model):
+            if not who.model_ok(refuseless.MODEL):
+                return err(403, "army_model_forbidden", "evren-refuseless moduna yetkin yok")
+            plan = refuseless_plan(body, upstream_path, who)
+            if not plan.candidates:
+                return err(403, "army_model_forbidden", "refuseless'ın kullanabileceği modellerin hiçbirine yetkin yok")
+            return await routed_call(request, upstream_path, body, plan, "refuseless")
         prof = profile_for(request, model or "")
         if prof:
             plan = await policy.make_plan(body, upstream_path, prof, systemone_for(request))

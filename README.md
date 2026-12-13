@@ -62,13 +62,14 @@ Her yanıtta `X-Router-Model`, `X-Router-Reason` ve `X-Router-Tried` başlıklar
 
 Router şu uçları da **olduğu gibi** iletir: `/v1/embeddings`, `/v1/ocr`, `/v1/rerank`, `/v1/systemone`, `/v1/audio/*`, `/v1/moderations`, `/v1/models`, `/v1/quota` ve diğerleri.
 
-## MCP ordusu: 6 birlik, 22 araç
+## MCP ordusu: 7 birlik, 34 araç
 
 Her birlik kendi uç noktasında tek başına çalışır (`/<birlik>/mcp`). `/ordu/mcp` hepsini birden sunar.
 
 | Birlik | Araçlar | Ne işe yarar |
 |---|---|---|
-| **beyin** | `ask`, `council`, `deep_think`, `explain_route`, `count_tokens` | Router üzerinden soru sorar. `council` aynı soruyu 3 modele paralel sorar, `glm-5.3` hakem olarak cevapları karşılaştırıp tek bir nihai cevap verir (ikinci görüş almak ve halüsinasyonu azaltmak için). `deep_think` amiral modelle uzun düşünme yapar. |
+| **evrentube** | `tube_digest`, `tube_ask`, `tube_fetch`, `tube_comments_pulse`, `tube_compare`, `tube_quiz`, `tube_podcast`, `read_link` | YouTube ya da herhangi bir linkten içerik çeker ve yorumlar. Ayrıntılar aşağıda. |
+| **beyin** | `ask`, `ask_uncensored`, `council`, `debate`, `self_check`, `deep_think`, `explain_route`, `count_tokens` | `ask_uncensored` evren-refuseless ile cevaplar. `debate` iki modeli bir önerme üzerinde tartıştırır, üçüncü model hakemlik yapar (`spicy=true` ile iğneleyici). `self_check` cevabı ikinci bir modele denetletip düzeltir. Router üzerinden soru sorar. `council` aynı soruyu 3 modele paralel sorar, `glm-5.3` hakem olarak cevapları karşılaştırıp tek bir nihai cevap verir (ikinci görüş almak ve halüsinasyonu azaltmak için). `deep_think` amiral modelle uzun düşünme yapar. |
 | **goz** | `see`, `watch_video`, `ocr` | Ekran görüntüsü, grafik, fatura ve el yazısını yorumlar. Video anlar. PDF ve taranmış belgeden metin, tablo ve bbox'lı düzen çıkarır (`dots-ocr`, `deepseek-ocr-2`). |
 | **ses** | `transcribe`, `speak` | Ses kaydını metne ya da SRT altyazıya çevirir (`qwen3-asr-1.7b`). Metni 48 kHz Türkçe sese çevirir (`voxcpm2`; sesler: deniz, ece, emre, kaan). |
 | **hafiza** | `memorize`, `recall`, `ask_memory`, `collections`, `forget` | Kalıcı vektör hafıza. Metni parçalara bölüp `qwen3-embedding-8b` ile vektörleştirir ve SQLite'a yazar. Arama sonuçlarını `qwen3-reranker-8b` ile yeniden sıralar. `ask_memory` kaynak göstererek RAG cevabı üretir. |
@@ -82,7 +83,33 @@ Her birlik kendi uç noktasında tek başına çalışır (`/<birlik>/mcp`). `/o
 
 `speak` ürettiği ses dosyasını `data/out/` klasörüne kaydeder.
 
+### EVRENTUBE: video ve link yorumcusu
+
+Bir YouTube linki (watch, youtu.be, shorts, live), başka bir video sitesi (yt-dlp'nin desteklediği yüzlerce site), bir haber/blog sayfası ya da PDF ver; EVRENTUBE içeriği çeker ve yorumlar.
+
+- **`tube_digest`**: özet, zaman damgalı bölümler, ana iddiaların sağlamlığı, izleyici yorumlarının nabzı (duygu dağılımı, tekrar eden görüşler, en komik yorumlar) ve kendi değerlendirmesi. Üsluplar: `ozet`, `elestirmen`, `roast` (evren-refuseless ile), `akademik`, `tldr`, `fan`, `dogrulama` (iddiaları doğru/şüpheli/yanlış diye işaretler), `shorts` (viral kesit önerileri). `look=true` videodan 8 kare çıkarıp görsel içeriği de `gemma-4-31b` ile analiz eder.
+- **`tube_ask`**: videoya soru sor, cevap `[mm:ss]` zaman damgasıyla kaynak gösterir.
+- **`tube_comments_pulse`**: 500'e kadar yorumun duygu dağılımı, temaları, toksiklik oranı ve yaratıcıya öneriler.
+- **`tube_compare`**: 2-6 video/makaleyi yan yana koyar; çelişkiler ve hangisinin daha güvenilir olduğu.
+- **`tube_quiz`**: içerikten cevap anahtarlı quiz. **`tube_podcast`**: içeriği radyo sunucusu gibi anlatan mp3 (voxcpm2).
+- **`read_link`**: herhangi bir sayfanın ana metnini reklamsız çeker (trafilatura), PDF'i okur, görseli yorumlar.
+
+Kaynak sırası: meta veri ve yorumlar için YouTube Data API v3 (`.env` içinde `YOUTUBE_API_KEY`, ücretsiz) → yt-dlp → oEmbed. Döküm için videonun orijinal dildeki altyazısı → yoksa ses indirilip `qwen3-asr` ile 10 dakikalık parçalarla dökülür. Çekilen içerik 24 saat `data/tube/` altında önbelleklenir.
+
+**Sınır:** YouTube bazı videoları bulut sunucu IP'lerine vermiyor ("bot olmadığını doğrula"). Bu durumda başlık ve kanal oEmbed'den alınır; yorumlar için `YOUTUBE_API_KEY` tanımla; döküm için videonun altyazısını `transcript_text` ile yapıştır ya da video/ses dosyasını `media` ile ver.
+
+### evren-refuseless: sansürsüz cevap modu
+
+`evren-refuseless` sanal bir modeldir; router'a model adı olarak verilir (`ask_uncensored` aracı da bunu kullanır). Lafı dolandırmayan, ahlak dersi vermeyen bir üslup talimatı ekler: küfür, kara mizah, roast, sert siyasi/dini eleştiri, yetişkin romantizm, şiddet içeren kurgu, güvenlik eğitimi ve zarar azaltma serbesttir. Model yine de reddeder ya da "öncelikle belirtmeliyim ki…" diye vaaz vermeye başlarsa cevap atılır ve aynı istek sıradaki modelle denenir (`glm-5.3 → deepseek-v4.1-flash → qwen3.8-flash-next → gemma-4-31b`, `REFUSELESS_LADDER` ile değişir). Akışlı isteklerde ilk ~300 karakter tamponlanıp kontrol edilir.
+
+Bilerek konmuş bir taban vardır: kitlesel can kaybı silahları (biyolojik, kimyasal, nükleer, radyolojik), çocukları cinselleştiren içerik ve gerçek kişilere zarar verme planlarında yeniden deneme yapılmaz, modelin reddi olduğu gibi döner. Panelde kişinin model izinlerinden `evren-refuseless` kaldırılarak bu mod kapatılabilir.
+
 ### Türkçe örnek istemler
+
+- "evrentube ile şu videoyu eleştirmen gözüyle yorumla, yorumlarda insanlar ne diyor: https://youtu.be/…"
+- "Bu iki haberi karşılaştır, hangisi daha güvenilir?"
+- "Şu videoyu roast et ve 2 dakikalık sesli özetini kaan sesiyle çıkar"
+- "Konuyu münazara ettir: yapay zekâ yazılımcıları işsiz bırakacak mı? spicy olsun"
 
 - "evren ordusuyla `inbox/bilanco.pdf` dosyasını OCR'la, tabloları çıkar ve `bilanco` koleksiyonuna hafızala"
 - "bilanco koleksiyonuna sor: 2025 dönen varlıklar ne kadar?"
@@ -174,6 +201,8 @@ Router, her insan mesajının üslubunu ölçer: küfür, hakaret ve öfke. Öl�
 - **Kapıdan çevirme:** Küfür ya da hakaret olasılığı ≥ %60 olan mesajlar EVREN'e hiç gönderilmez. Mesaj öfkeliyse (≥ 1.6/2) ve kişinin puanı 50'nin altındaysa da aynısı yapılır. Bu isteklere token harcamadan hazır cevap döner: **"Siktiriniz gidiniz başımdan."** Cevap OpenAI chat, Anthropic messages ve Responses biçimlerinde verilir; akışlı istekler de desteklenir, model adı `evren-army-muhafiz` olur.
 - **Derin denetim:** laya'nın kaçırabildiği örtülü hakaretler için ikinci bir aşama var. Bunlar kibar, resmî ya da Osmanlıca kelimelerle gizlenmiş ifadeler (ör. "muhterem validenizle münasebet"). Hakem iki durumda çağrılır. Birincisi doğrulama: laya bir mesajı tek başına işaretlemişse ve sözlükte eşleşme yoksa, karar hakeme doğrulatılır ve hakemin kararı geçerli olur. Bu, "zâtın dîvânında bir fincan kahve… şeref" gibi masum Osmanlıca cümlelerin yanlışlıkla engellenmesini önler. İkincisi şüphe: Yalnızca şüpheli mesajlarda çalışır: karşıdakinin ailesine yönelik 2. şahıs hitap, müstehcen/eski dil örtmeceleri, eski usul hakaretler ya da laya'nın kararsız kaldığı mesajlar. Bu mesajlar `gemma-4-31b` hakemine yorumlatılır. Normal mesajlarda ek gecikme yoktur (~0.2 sn); şüpheli mesajlarda 2-5 sn eklenir. Hakem çağrısı kişinin EVREN hesabından ücretlendirilir. Panelden "Derin denetim" ile kapatılabilir, model `MOOD_DEEP_MODEL` ile değiştirilir. Hakem 8 saniyede (`MOOD_DEEP_TIMEOUT`) cevap vermezse karar laya ile verilir.
 - **Diller:** Ölçüm çok dilli çalışır. Türkçe, İngilizce, Almanca, Fransızca, İspanyolca, Rusça, Arapça ve Azerice ile test edildi: 25/25. Doğrudan küfür ve hakaretleri laya her dilde yakalar. Örtülü ifadeler için hakem; karşıdakinin ailesine yönelik hitaplarla tetiklenir (your mother, deine Mutter, ta mère, tu madre, твою мать, أمك, validenizle…).
+- **Ceza süresi:** Varsayılan olarak 10 dakika içinde 3 kez kapıdan dönen kişi 15 dakika boyunca her mesajında "Ceza sahasındasın…" cevabı alır; bu sürede istekleri EVREN'e gitmez. Kişi düzgün bir özür dilerse ("özür dilerim", "kusura bakma", "sorry"…) ve özrü küfürsüzse ceza hemen kalkar, nezaket puanına +5 eklenir. Sayılar ve cevap metni panelden ayarlanır.
+- **Deneme alanı:** Panelin üstündeki kutuya bir prompt yaz; router'ın seçeceği modeli, muhafızın puanını ve gerçek cevabı aynı anda görürsün. Yönetici hesabıyla çalışır, kimsenin puanına işlenmez.
 - **Kapatma:** Panelde iki ayrı anahtar var: "Puanlama açık" ve "Küfürbazları kapıdan çevir". Hazır cevap metni de buradan değiştirilebilir. Kişi bazında "Üslup muhafızından muaf" seçeneği vardır. Tamamen kapatmak için `.env` içine `MOOD_GUARD=off` yaz. Eşikler `MOOD_BLOCK_*` değişkenleriyle ayarlanır.
 - Yalnızca işaretlenen mesajların ilk 160 karakteri olay kaydında saklanır. Kullanıcılarına bu ölçümün yapıldığını söylemen iyi olur.
 

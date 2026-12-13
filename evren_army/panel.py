@@ -3,6 +3,7 @@ which injects Tailscale-User-Login; only logins in PANEL_ADMINS are allowed."""
 from __future__ import annotations
 
 import asyncio
+import time
 import os
 import sqlite3
 from pathlib import Path
@@ -22,7 +23,7 @@ ROUTER_ROOT = config.ROUTER_URL.removesuffix("/v1")
 # Used until the EVREN key is set and /v1/models answers.
 KNOWN_MODELS = ["glm-5.3", "deepseek-v4.1-flash", "qwen3.8-flash-next", "gemma-4-31b", "qwen3-vl-30b",
                 "qwen3-embedding-8b", "qwen3-reranker-8b", "qwen3-guard-4b", "laya", "clef", "dots-ocr",
-                "deepseek-ocr-2", "qwen3-asr-1.7b", "voxcpm2"]
+                "deepseek-ocr-2", "qwen3-asr-1.7b", "voxcpm2", "evren-refuseless"]
 
 app = FastAPI(title="EVREN Ordusu Paneli", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -54,6 +55,42 @@ async def _router(path: str, **kw):
     async with httpx.AsyncClient(timeout=15) as c:
         r = await c.get(path, headers={"Authorization": f"Bearer {config.ARMY_TOKEN}"}, **kw)
         return r.json() if r.headers.get("content-type", "").startswith("application/json") else {"status": r.status_code}
+
+
+@app.post("/api/playground")
+async def playground(request: Request):
+    """Deneme alanı: router kararı + üslup ölçümü + gerçek cevap (yönetici token'ıyla)."""
+    b = await request.json()
+    prompt, model = str(b.get("prompt", "")).strip(), b.get("model") or "evren-router"
+    if not prompt:
+        raise HTTPException(400, "prompt boş")
+    msgs = [{"role": "user", "content": prompt}]
+    H = {"Authorization": f"Bearer {config.ARMY_TOKEN}"}
+    out: dict = {"model_requested": model}
+    async with httpx.AsyncClient(timeout=300) as c:
+        async def explain():
+            if model in config.VIRTUAL_MODELS:
+                r = await c.post(f"{ROUTER_ROOT}/router/explain", json={"model": model, "messages": msgs}, headers=H)
+                return r.json()
+        async def moodchk():
+            r = await c.post(f"{ROUTER_ROOT}/router/mood-check", json={"text": prompt}, headers=H)
+            return r.json()
+        async def run():
+            if not b.get("run", True):
+                return None
+            t0 = time.time()
+            r = await c.post(f"{config.ROUTER_URL}/chat/completions", headers=H, json={
+                "model": model, "messages": msgs, "max_tokens": int(b.get("max_tokens", 1500))})
+            d = r.json()
+            return {"status": r.status_code, "ms": int((time.time() - t0) * 1000),
+                    "model": r.headers.get("x-router-model"), "reason": r.headers.get("x-router-reason"),
+                    "tried": r.headers.get("x-router-tried"),
+                    "text": (d.get("choices") or [{}])[0].get("message", {}).get("content") if r.status_code == 200 else d,
+                    "usage": d.get("usage")}
+        ex, md, rn = await asyncio.gather(explain(), moodchk(), run(), return_exceptions=True)
+    for k, v in (("route", ex), ("mood", md), ("answer", rn)):
+        out[k] = {"error": str(v)} if isinstance(v, Exception) else v
+    return out
 
 
 @app.get("/api/meta")
@@ -120,7 +157,8 @@ async def audit():
 @app.get("/api/settings")
 async def settings():
     from . import mood
-    return auth.get_settings() | {"default_reply": mood.REPLY, "env_enabled": mood.ENABLED}
+    return auth.get_settings() | {"default_reply": mood.REPLY, "default_cooldown_reply": mood.COOLDOWN_REPLY,
+                                 "env_enabled": mood.ENABLED}
 
 
 @app.put("/api/settings")
