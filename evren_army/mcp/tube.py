@@ -553,6 +553,9 @@ MEDIA = Annotated[str | None, Field(description="Opsiyonel: video/ses dosyası (
 
 
 def register_tube(m: FastMCP) -> None:
+    from .studio import register_studio
+    register_studio(m)
+
     @m.tool()
     async def tube_fetch(url: URL, comments: int = 60, transcript: bool = True, language: str | None = None,
                          transcript_text: TRANSCRIPT = None, media: MEDIA = None, refresh: bool = False) -> dict:

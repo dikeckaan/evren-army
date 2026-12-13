@@ -430,7 +430,7 @@ def register_lojistik(m: FastMCP) -> None:
 from .tube import register_tube  # noqa: E402
 
 SQUADS = {
-    "evrentube": ("YouTube ve linklerden içerik çekme, özet, yorum analizi, sesli özet", register_tube),
+    "evrentube": ("YouTube ve linklerden içerik çekme, özet, yorum analizi, sesli özet, video üretimi, arama, kanal karnesi", register_tube),
     "beyin": ("Akıl yürütme, konsey ve derin düşünme", register_beyin),
     "goz": ("Görüntü, video ve belge OCR", register_goz),
     "ses": ("Konuşma tanıma ve metinden ses", register_ses),

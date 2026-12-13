@@ -62,7 +62,7 @@ Her yanıtta `X-Router-Model`, `X-Router-Reason` ve `X-Router-Tried` başlıklar
 
 Router şu uçları da **olduğu gibi** iletir: `/v1/embeddings`, `/v1/ocr`, `/v1/rerank`, `/v1/systemone`, `/v1/audio/*`, `/v1/moderations`, `/v1/models`, `/v1/quota` ve diğerleri.
 
-## MCP ordusu: 7 birlik, 34 araç
+## MCP ordusu: 7 birlik, 38 araç
 
 Her birlik kendi uç noktasında tek başına çalışır (`/<birlik>/mcp`). `/ordu/mcp` hepsini birden sunar.
 
@@ -93,6 +93,10 @@ Bir YouTube linki (watch, youtu.be, shorts, live), başka bir video sitesi (yt-d
 - **`tube_compare`**: 2-6 video/makaleyi yan yana koyar; çelişkiler ve hangisinin daha güvenilir olduğu.
 - **`tube_quiz`**: içerikten cevap anahtarlı quiz. **`tube_podcast`**: içeriği radyo sunucusu gibi anlatan mp3 (voxcpm2).
 - **`read_link`**: herhangi bir sayfanın ana metnini reklamsız çeker (trafilatura), PDF'i okur, görseli yorumlar.
+- **`tube_video`**: anlatımlı kısa video (mp4) üretir. Kaynak bir link (video, haber, PDF) ya da serbest bir konu olabilir ("Olbers paradoksu 40 sn'de"). Önce sahne senaryosu yazılır, voxcpm2 sahne sahne seslendirir, her sahneye başlık, ekran metni, altyazı ve ilerleme çubuğu olan bir kart çizilir, ffmpeg geçişlerle birleştirir. Biçim: `dikey` (Shorts/Reels), `yatay` ya da `kare`. EVREN'de görüntü üreten model yok; görseller tasarım kartıdır. Kaynak video indirilebiliyorsa kareleri bulanık arka plan olur.
+- **`tube_search`**: YouTube'da resmî API ile arar; izlenme, beğeni, yorum ve süre tablosu döner. `days` ile son N gün, `order=viewCount` ile en çok izlenenler; `analyze=true` hangi açının tuttuğunu ve boşlukları yorumlar. Arama başına 100 kota birimi (günde ~100 arama).
+- **`tube_channel`**: kanal karnesi. Abone ve izlenme, son videoların tablosu, ortalama ve medyan izlenme, en iyi ve en zayıf video, yükleme sıklığı, Shorts sayısı ve neyin işe yaradığına dair yorum. `@kullanıcıadı`, kanal linki, kanal adı ya da kanalın bir videosu verilebilir.
+- **`tube_seo`**: yaratıcılar için yayın paketi. Zaman damgalı bölümler, 5 başlık önerisi, açıklama, 15 etiket, 3 kapak yazısı, 3 Shorts kancası ve sabitlenecek yorum.
 
 Kaynak sırası: meta veri ve yorumlar için YouTube Data API v3 (`.env` içinde `YOUTUBE_API_KEY`, ücretsiz) → yt-dlp → oEmbed. Döküm için videonun orijinal dildeki altyazısı → yoksa ses indirilip `qwen3-asr` ile 10 dakikalık parçalarla dökülür. Çekilen içerik 24 saat `data/tube/` altında önbelleklenir.
 
@@ -124,6 +128,9 @@ Hızlı modeller önce denenir (`YARDIM_LADDER`), takılan modelden 75 saniyede 
 - "Bu iki haberi karşılaştır, hangisi daha güvenilir?"
 - "Şu videoyu roast et ve 2 dakikalık sesli özetini kaan sesiyle çıkar"
 - "Konuyu münazara ettir: yapay zekâ yazılımcıları işsiz bırakacak mı? spicy olsun"
+- "Şu videodan 45 saniyelik dikey bir Shorts videosu üret, ece sesiyle"
+- "Son 30 günde 'yapay zeka' konusunda en çok izlenen Türkçe videoları bul ve neyin tuttuğunu yorumla"
+- "@barisozcan kanalının karnesini çıkar"
 
 - "evren ordusuyla `inbox/bilanco.pdf` dosyasını OCR'la, tabloları çıkar ve `bilanco` koleksiyonuna hafızala"
 - "bilanco koleksiyonuna sor: 2025 dönen varlıklar ne kadar?"
