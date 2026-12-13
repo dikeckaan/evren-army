@@ -5,6 +5,7 @@ import base64
 import re
 import contextvars
 import mimetypes
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,10 @@ from typing import Any
 import httpx
 
 from .. import config
+
+# httpx/httpcore INFO logları tam URL yazar; sorgu dizgisindeki API anahtarları (ör. YouTube key=) loga düşmesin.
+for _lg in ("httpx", "httpcore"):
+    logging.getLogger(_lg).setLevel(logging.WARNING)
 
 DATA = Path(config.DATA_DIR)
 OUT = DATA / "out"
@@ -116,6 +121,48 @@ async def to_data_uri(src: str) -> str:
         return src
     data, mime = await load_media(src)
     return f"data:{mime};base64,{base64.b64encode(data).decode()}"
+
+
+# ------------------------------------------------------------------ süreli indirme linkleri
+PUBLIC_MCP = os.environ.get("PUBLIC_MCP_URL", "https://evren-mcp.example.com").rstrip("/")
+DL_TTL = int(os.environ.get("DOWNLOAD_TTL", str(6 * 3600)))
+
+
+def _dl_key() -> bytes:
+    import hashlib
+    secret = os.environ.get("EVREN_ARMY_SECRET") or config.ARMY_TOKEN or ""
+    return hashlib.sha256(b"evren-army-dl-v1:" + secret.encode()).digest()
+
+
+def _dl_sig(rel: str, exp: int) -> str:
+    import hashlib
+    import hmac
+    return hmac.new(_dl_key(), f"{rel}|{exp}".encode(), hashlib.sha256).hexdigest()[:40]
+
+
+def download_link(path: Path, ttl: int | None = None) -> dict:
+    """OUT altındaki dosya için imzalı, süreli indirme linki (token gerektirmez, süre dolunca geçersiz)."""
+    import time
+    rel = Path(path).resolve().relative_to(OUT.resolve()).as_posix()
+    exp = int(time.time()) + (ttl or DL_TTL)
+    return {"link": f"{PUBLIC_MCP}/dl/{exp}/{_dl_sig(rel, exp)}/{rel}",
+            "gecerlilik": time.strftime("%Y-%m-%d %H:%M", time.localtime(exp))}
+
+
+def resolve_download(exp: str, sig: str, rel: str) -> Path | None:
+    """İmza + süre + yol denetimi; geçerliyse dosya yolunu döner."""
+    import hmac
+    import time
+    if not exp.isdigit() or int(exp) < time.time():
+        return None
+    if not hmac.compare_digest(sig, _dl_sig(rel, int(exp))):
+        return None
+    if "\\" in rel or "\x00" in rel or any(p in ("", ".", "..") or p.startswith(".") for p in rel.split("/")):
+        return None
+    p = (OUT / rel).resolve()
+    if not p.is_file() or OUT.resolve() not in p.parents:
+        return None
+    return p
 
 
 def out_path(prefix: str, ext: str) -> Path:

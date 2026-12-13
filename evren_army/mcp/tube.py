@@ -25,7 +25,7 @@ from pydantic import Field
 
 from mcp.server.fastmcp import FastMCP
 
-from .common import DATA, check_url, safe_get, EvrenError, api, host_hint, load_media, message_text, out_path, post_json
+from .common import DATA, OUT, check_url, safe_get, EvrenError, api, download_link, host_hint, load_media, message_text, out_path, post_json
 
 YT_KEY = os.environ.get("YOUTUBE_API_KEY", "")
 YTDLP_EXTRA = os.environ.get("YT_DLP_ARGS", "").split()
@@ -131,6 +131,17 @@ async def _ytdlp(*args: str, timeout: int = 180, cwd: str | None = None) -> tupl
     if k and code != 0 and ("not a bot" in err or "Sign in to confirm" in err):
         _blocked[k] = time.time() + BLOCK_TTL
     return code, out, err
+
+
+def _clean_downloads(max_age: int = 7 * 3600) -> None:
+    """Süresi geçmiş indirmeleri (dl-*) siler; disk dolmasın."""
+    now = time.time()
+    for f in OUT.rglob("dl-*"):
+        try:
+            if f.is_file() and now - f.stat().st_mtime > max_age:
+                f.unlink()
+        except OSError:
+            pass
 
 
 def _ytdlp_err(err: str) -> str:
@@ -688,6 +699,47 @@ def register_tube(m: FastMCP) -> None:
         p = out_path("evrentube", "mp3")
         p.write_bytes(r.content)
         return {"path": str(p), "host_path": host_hint(p), "bytes": len(r.content), "script": script, "model": used}
+
+    @m.tool()
+    async def tube_download(
+        url: URL,
+        quality: Annotated[str, Field(description="360 | 480 | 720 | 1080 | ses (yalnız mp3)")] = "720",
+    ) -> dict:
+        """Videoyu sunucuda indirir (mp4, görüntü+ses birleşik; ya da mp3) ve süreli bir indirme linki döner.
+        Kişinin bilgisayarına yt-dlp/ffmpeg kurmasına gerek kalmaz. Link token istemez, ~6 saat geçerlidir;
+        en fazla 3 saatlik ve 1 GB'lık videolar. Not: YouTube sunucu IP'sine bot doğrulaması uygulayabilir;
+        o zaman hata döner ve video kişinin kendi bilgisayarından indirilmelidir."""
+        _clean_downloads()
+        audio = str(quality).lower() in ("ses", "audio", "mp3")
+        h = int(re.sub(r"\D", "", str(quality)) or 720) if not audio else 0
+        h = min([360, 480, 720, 1080], key=lambda x: abs(x - h)) if h else 0
+        with tempfile.TemporaryDirectory() as d:
+            if audio:
+                fmt = ["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "4"]
+            else:
+                fmt = ["-f", f"bv*[height<={h}][ext=mp4]+ba[ext=m4a]/b[height<={h}][ext=mp4]/bv*[height<={h}]+ba/b[height<={h}]/b",
+                       "--merge-output-format", "mp4"]
+            code, out, err = await _ytdlp("--no-playlist", "--no-warnings", "--no-simulate", "--print", "%(title)s\t%(duration)s",
+                                          *fmt, "--max-filesize", "1G", "--match-filter", "!is_live & duration<10800",
+                                          "-o", "dl.%(ext)s", *YTDLP_EXTRA, url, timeout=1200, cwd=d)
+            files = [f for f in Path(d).glob("dl.*") if f.suffix not in (".part", ".ytdl")]
+            if code != 0 or not files:
+                if not err.strip() and code == 0:
+                    raise EvrenError("video indirilemedi: canlı yayın, 3 saatten uzun ya da 1 GB'tan büyük olabilir")
+                if "not a bot" in err or "Sign in to confirm" in err:
+                    raise EvrenError("YouTube bu sunucunun IP'sine video vermiyor (bot doğrulaması). Bu video "
+                                     "kişinin kendi bilgisayarından indirilmeli (yt-dlp + ffmpeg).")
+                raise EvrenError(_ytdlp_err(err))
+            title, _, dur = (out.strip().splitlines() or [""])[0].partition("\t")
+            ext = files[0].suffix.lstrip(".") or ("mp3" if audio else "mp4")
+            slug = re.sub(r"[^\w-]+", "-", title.lower(), flags=re.U).strip("-")[:50] or "video"
+            dest = out_path(f"dl-{slug}", ext)
+            shutil.move(str(files[0]), dest)
+        size = dest.stat().st_size
+        return {"title": title, "duration_s": int(float(dur)) if dur.replace(".", "").isdigit() else None,
+                "format": ext if audio else f"{ext} ≤{h}p", "size_mb": round(size / 1e6, 1),
+                **download_link(dest), "path": str(dest),
+                "not": "Linki tarayıcıda aç ya da: curl -L -o dosya.mp4 '<link>'"}
 
     @m.tool()
     async def read_link(url: Annotated[str, Field(description="Web sayfası, haber, blog, PDF linki")],

@@ -68,11 +68,11 @@ def build(name: str, http: bool = False) -> FastMCP:
 
 def http_app():
     from starlette.applications import Starlette
-    from starlette.responses import JSONResponse, PlainTextResponse
+    from starlette.responses import FileResponse, JSONResponse, PlainTextResponse
     from starlette.routing import Mount, Route
 
     from .. import auth as army_auth
-    from .common import CALLER_COMMAND, CALLER_NAME, CALLER_SPACE, CALLER_TOKEN
+    from .common import CALLER_COMMAND, CALLER_NAME, CALLER_SPACE, CALLER_TOKEN, resolve_download
 
     servers = {n: build(n, http=True) for n in [*SQUADS, "ordu", "komuta"]}
 
@@ -82,7 +82,8 @@ def http_app():
             self.app = app
 
         async def __call__(self, scope, receive, send):
-            if scope["type"] != "http" or scope["path"] == "/health":
+            # /dl/: imzalı, süreli indirme linki; yetki imzanın kendisi (token istemez)
+            if scope["type"] != "http" or scope["path"] == "/health" or scope["path"].startswith("/dl/"):
                 return await self.app(scope, receive, send)
             headers = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
             tok = army_auth.token_from_headers(headers)
@@ -113,7 +114,16 @@ def http_app():
                 await stack.enter_async_context(s.session_manager.run())
             yield
 
-    routes = [Route("/health", lambda r: PlainTextResponse("ok"))]
+    async def download(request):
+        p = resolve_download(request.path_params["exp"], request.path_params["sig"], request.path_params["rel"])
+        if p is None:
+            return PlainTextResponse("link geçersiz ya da süresi dolmuş", 404)
+        return FileResponse(p, filename=p.name, headers={"Cache-Control": "private, no-store",
+                                                          "X-Content-Type-Options": "nosniff"},
+                            content_disposition_type="attachment")
+
+    routes = [Route("/health", lambda r: PlainTextResponse("ok")),
+              Route("/dl/{exp}/{sig}/{rel:path}", download, methods=["GET", "HEAD"])]
     routes += [Mount(f"/{n}", app=s.streamable_http_app()) for n, s in servers.items()]
     return PersonAuth(Starlette(routes=routes, lifespan=lifespan))
 

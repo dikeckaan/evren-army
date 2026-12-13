@@ -239,8 +239,21 @@ async def _names(flag):
         _CC.reset(tk)
 
 _n_no, _n_yes = asyncio.run(_names(False)), asyncio.run(_names(True))
-check("ordu: yetkisiz komuta araçlarını görmez", "komut" not in _n_no and "kisi_sil" not in _n_no and len(_n_no) == 77)
-check("ordu: yetkili komuta araçlarını görür", {"komut", "kisi_sil", "kisiler"} <= _n_yes and len(_n_yes) == 97)
+check("ordu: yetkisiz komuta araçlarını görmez", "komut" not in _n_no and "kisi_sil" not in _n_no and len(_n_no) == 78)
+check("ordu: yetkili komuta araçlarını görür", {"komut", "kisi_sil", "kisiler"} <= _n_yes and len(_n_yes) == 98)
+
+# --- süreli indirme linkleri
+from evren_army.mcp import common as _cm  # noqa: E402
+_dlf = _cm.out_path("dl-test", "mp4"); _dlf.write_bytes(b"x")
+_lk = _cm.download_link(_dlf)["link"]
+_e, _sg, _rl = _lk.split("/dl/", 1)[1].split("/", 2)
+check("indirme: geçerli imza dosyayı verir", _cm.resolve_download(_e, _sg, _rl) == _dlf.resolve())
+check("indirme: bozuk imza reddedilir", _cm.resolve_download(_e, "0" * 40, _rl) is None)
+check("indirme: başka dosyaya yönlendirilemez", _cm.resolve_download(_e, _sg, "../army.db") is None)
+check("indirme: süresi dolan link reddedilir", _cm.resolve_download("1000", _cm._dl_sig(_rl, 1000), _rl) is None)
+check("indirme: imzalı ama süre değiştirilmiş link reddedilir", _cm.resolve_download(str(int(_e) + 99999), _sg, _rl) is None)
+_ra = logging.getLogger("httpx").level if (logging := __import__("logging")) else 0
+check("loglar: httpx tam URL yazmaz", _ra >= logging.WARNING)
 
 sys.exit(0 if ok else 1)
 

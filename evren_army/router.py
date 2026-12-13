@@ -24,6 +24,8 @@ from . import komuta, refuseless, yardim, auth as army_auth, config, mood, polic
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("router")
+for _lg in ("httpx", "httpcore"):  # tam URL'leri (sorgu dizgisindeki anahtarlar dahil) loglamasın
+    logging.getLogger(_lg).setLevel(logging.WARNING)
 
 RETRY_STATUS = {429, 500, 502, 503, 504}
 RETRY_400_CODES = {"feature_not_enabled", "endpoint_mismatch", "context_length_exceeded"}

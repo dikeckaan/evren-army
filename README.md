@@ -3,7 +3,7 @@
 **EVREN LLM API** (Savunma Sanayiinin Yapay Zeka EVREN'i, `evren.ssyz.org.tr`) üzerine kurulu iki parçalı bir sistem:
 
 1. **Router LLM**: OpenAI ve Anthropic uyumlu bir geçit. Gelen isteğe bakar, görev türüne ve zorluğuna göre EVREN filosundaki en uygun modeli seçer. Model doluysa yedeğe geçer.
-2. **MCP ordusu**: Claude Code, Codex, Claude Desktop, Cursor gibi MCP destekleyen istemcilere 11 birlikte toplam 77 araç sunar. Bu araçlarla akıl yürütme, görüntü/video/OCR, ses, kalıcı hafıza (RAG), içerik güvenliği ve tipli karar işleri yapılır.
+2. **MCP ordusu**: Claude Code, Codex, Claude Desktop, Cursor gibi MCP destekleyen istemcilere 11 birlikte toplam 78 araç sunar. Bu araçlarla akıl yürütme, görüntü/video/OCR, ses, kalıcı hafıza (RAG), içerik güvenliği ve tipli karar işleri yapılır.
 
 Bütün modeller yurt içindeki bare-metal H200 kümesinde çalışır. EVREN API anahtarı yalnızca sunucuda tutulur. Her kişi, Tailscale üzerinden açılan yönetim panelinde üretilen **kendi token'ı** ile bağlanır. Yetkiler, limitler ve kullanım kişi bazında tutulur.
 
@@ -62,13 +62,13 @@ Her yanıtta `X-Router-Model`, `X-Router-Reason` ve `X-Router-Tried` başlıklar
 
 Router şu uçları da **olduğu gibi** iletir: `/v1/embeddings`, `/v1/ocr`, `/v1/rerank`, `/v1/systemone`, `/v1/audio/*`, `/v1/moderations`, `/v1/models`, `/v1/quota` ve diğerleri.
 
-## MCP ordusu: 11 birlik, 77 araç
+## MCP ordusu: 11 birlik, 78 araç
 
 Her birlik kendi uç noktasında tek başına çalışır (`/<birlik>/mcp`). `/ordu/mcp` hepsini birden sunar.
 
 | Birlik | Araçlar | Ne işe yarar |
 |---|---|---|
-| **evrentube** | `tube_digest`, `tube_ask`, `tube_fetch`, `tube_comments_pulse`, `tube_compare`, `tube_quiz`, `tube_podcast`, `read_link` | YouTube ya da herhangi bir linkten içerik çeker ve yorumlar. Ayrıntılar aşağıda. |
+| **evrentube** | `tube_digest`, `tube_ask`, `tube_fetch`, `tube_comments_pulse`, `tube_compare`, `tube_quiz`, `tube_podcast`, `tube_download`, `read_link` | YouTube ya da herhangi bir linkten içerik çeker ve yorumlar. Ayrıntılar aşağıda. |
 | **beyin** | `ask`, `ask_direct`, `council`, `debate`, `self_check`, `deep_think`, `explain_route`, `count_tokens`, `model_arena`, `prompt_improve` | `ask_direct` evren-refuseless ile cevaplar. `debate` iki modeli bir önerme üzerinde tartıştırır, üçüncü model hakemlik yapar (`spicy=true` ile iğneleyici). `self_check` cevabı ikinci bir modele denetletip düzeltir. Router üzerinden soru sorar. `council` aynı soruyu 3 modele paralel sorar, `glm-5.3` hakem olarak cevapları karşılaştırıp tek bir nihai cevap verir (ikinci görüş almak ve halüsinasyonu azaltmak için). `deep_think` amiral modelle uzun düşünme yapar. `model_arena` aynı soruyu birden çok modele sorar, cevapları isimsiz olarak hakeme puanlatıp sıralar. `prompt_improve` istemi güçlendirir. |
 | **goz** | `see`, `watch_video`, `ocr`, `chart_to_data`, `alt_text`, `image_compare`, `receipt_to_expense` | Ekran görüntüsü, grafik, fatura ve el yazısını yorumlar. Video anlar. PDF ve taranmış belgeden metin, tablo ve bbox'lı düzen çıkarır (`dots-ocr`, `deepseek-ocr-2`). Grafik görselinden veri tablosu (CSV), erişilebilirlik alt metni, iki görselin farkları, fiş fotoğraflarından kategori toplamlı masraf tablosu. |
 | **ses** | `transcribe`, `speak`, `meeting_minutes`, `voice_design`, `podcast_duo`, `audiobook` | Ses kaydını metne ya da SRT altyazıya çevirir (`qwen3-asr-1.7b`). Metni 48 kHz Türkçe sese çevirir (`voxcpm2`; sesler: deniz, ece, emre, kaan). Toplantı kaydından karar/aksiyon tablolu tutanak (.docx), tarif edilen karakterde ses tasarımı (sabit seed), iki sunuculu sohbet podcast'i, belgeden sesli kitap. |
@@ -96,6 +96,7 @@ Bir YouTube linki (watch, youtu.be, shorts, live), başka bir video sitesi (yt-d
 - **`tube_comments_pulse`**: 500'e kadar yorumun duygu dağılımı, temaları, toksiklik oranı ve yaratıcıya öneriler.
 - **`tube_compare`**: 2-6 video/makaleyi yan yana koyar; çelişkiler ve hangisinin daha güvenilir olduğu.
 - **`tube_quiz`**: içerikten cevap anahtarlı quiz. **`tube_podcast`**: içeriği radyo sunucusu gibi anlatan mp3 (voxcpm2).
+- **`tube_download`**: videoyu sunucuda indirir (mp4 360-1080p ya da mp3) ve token istemeyen, yaklaşık 6 saat geçerli, imzalı bir indirme linki verir. Kendi bilgisayarına yt-dlp/ffmpeg kurman gerekmez. En fazla 3 saat ve 1 GB. Süresi geçen dosyalar kendiliğinden silinir. YouTube sunucu IP'sine bot doğrulaması uygularsa bu araç hata verir; o videolar kendi bilgisayarından indirilmeli.
 - **`read_link`**: herhangi bir sayfanın ana metnini reklamsız çeker (trafilatura), PDF'i okur, görseli yorumlar.
 - **`tube_video`**: anlatımlı kısa video (mp4) üretir. Kaynak bir link (video, haber, PDF) ya da serbest bir konu olabilir ("Olbers paradoksu 40 sn'de"). Önce sahne senaryosu yazılır, voxcpm2 sahne sahne seslendirir, her sahneye başlık, ekran metni, altyazı ve ilerleme çubuğu olan bir kart çizilir, ffmpeg geçişlerle birleştirir. Biçim: `dikey` (Shorts/Reels), `yatay` ya da `kare`. EVREN'de görüntü üreten model yok; görseller tasarım kartıdır. Kaynak video indirilebiliyorsa kareleri bulanık arka plan olur.
 - **`tube_search`**: YouTube'da resmî API ile arar; izlenme, beğeni, yorum ve süre tablosu döner. `days` ile son N gün, `order=viewCount` ile en çok izlenenler; `analyze=true` hangi açının tuttuğunu ve boşlukları yorumlar. Arama başına 100 kota birimi (günde ~100 arama).
@@ -359,7 +360,7 @@ evren_army/
   auth.py          kişiler, token özetleri, izinler, kullanım ve denetim kaydı (SQLite)
   panel.py/.html   Tailscale arkasındaki yönetim paneli
   mcp/common.py    router istemcisi, medya yükleme, dosya güvenliği
-  mcp/squads.py    11 birlik, 77 araç
+  mcp/squads.py    11 birlik, 78 araç
   mcp/run.py       stdio ya da HTTP (tek uygulamada /<birlik>/mcp + bearer)
 tests/test_policy.py
 ```
