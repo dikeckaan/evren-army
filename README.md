@@ -225,9 +225,11 @@ Paneldeki her işlem düz Türkçe yazılarak da yapılabilir. İki yol var:
 - **Sohbet modeli `evren-komuta`**: router'a bağlı herhangi bir istemcide model olarak seçilir.
   Örnek: "duygu için ofis ve kasif birliklerini aç, günlük limiti 500 bin yap", "bugün en çok kim token harcadı?",
   "test ile başlayan kişileri sil".
-- **MCP ucu `/komuta/mcp`**: 20 araç. Biri sözlü `komut`, diğerleri tek tek panel işlemleri
+- **MCP araçları**: 20 araç. Biri sözlü `komut`, diğerleri tek tek panel işlemleri
   (`kisiler`, `kisi_ekle`, `kisi_guncelle`, `token_yenile`, `kisi_sil`, `ayar_degistir`, `anahtar_ayarla`, `sartlari_kabul`, `kullanim`, `denetim` …).
-  `/ordu` içinde yer almaz.
+  - Normal `/ordu` bağlantısında yetkisi olanın araç listesine kendiliğinden eklenir. Ayrı kurulum gerekmez.
+  - Yetkisi olmayan bu araçları listede hiç görmez.
+  - Yalnız yönetim araçlarını istersen ayrı uç olarak `/komuta/mcp` da kullanılabilir.
 
 Yetki ve güvenlik:
 

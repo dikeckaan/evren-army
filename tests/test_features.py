@@ -224,5 +224,23 @@ asyncio.run(_k.execute([{"op": "kisi_sil", "args": {"kisi": "komuta-hedef"}}], "
 check("komuta: onaylı silme uygulanır", all(u["name"] != "komuta-hedef" for u in auth.list_users()))
 check("komuta: denetim kaydına yazılır", any(a["actor"] == "komuta:t" for a in auth.audit_log(20)))
 
+# --- /ordu: komuta araçları yetkiye göre görünür
+from evren_army.mcp import run as _run  # noqa: E402
+from evren_army.mcp.common import CALLER_COMMAND as _CC  # noqa: E402
+
+_ordu = _run.build("ordu")
+
+
+async def _names(flag):
+    tk = _CC.set(flag)
+    try:
+        return {t.name for t in await _ordu.list_tools()}
+    finally:
+        _CC.reset(tk)
+
+_n_no, _n_yes = asyncio.run(_names(False)), asyncio.run(_names(True))
+check("ordu: yetkisiz komuta araçlarını görmez", "komut" not in _n_no and "kisi_sil" not in _n_no and len(_n_no) == 77)
+check("ordu: yetkili komuta araçlarını görür", {"komut", "kisi_sil", "kisiler"} <= _n_yes and len(_n_yes) == 97)
+
 sys.exit(0 if ok else 1)
 

@@ -14,6 +14,7 @@ import os
 from mcp.server.fastmcp import FastMCP
 
 from .. import config
+from .common import CALLER_COMMAND
 from .komuta_squad import DESC as KOMUTA_DESC, register_komuta
 from .squads import SQUADS
 
@@ -22,6 +23,19 @@ ARMY_INSTRUCTIONS = (
     "gemma-4-31b, qwen3-vl-30b, OCR, ASR, TTS, gömme, rerank, laya/clef karar, guard) erişim. "
     "Dosya girdileri sunucudaki /data altında (ör. inbox/x.pdf), http(s) URL veya data: URI olabilir."
 )
+
+
+class ArmyMCP(FastMCP):
+    """/ordu: komuta (yönetim) araçları yalnız yetkili kişinin araç listesinde görünür.
+    Çağrı yetkisi ayrıca her araçta (_guard) denetlenir."""
+
+    komuta_tools: set[str] = set()
+
+    async def list_tools(self):
+        tools = await super().list_tools()
+        if CALLER_COMMAND.get():
+            return tools
+        return [t for t in tools if t.name not in self.komuta_tools]
 
 
 def build(name: str, http: bool = False) -> FastMCP:
@@ -35,11 +49,14 @@ def build(name: str, http: bool = False) -> FastMCP:
         except ImportError:
             pass
     if name == "ordu":
-        m = FastMCP("evren-ordu", instructions=ARMY_INSTRUCTIONS, **kw)
+        m = ArmyMCP("evren-ordu", instructions=ARMY_INSTRUCTIONS, **kw)
         for _, (_, reg) in SQUADS.items():
             reg(m)
+        before = {t.name for t in m._tool_manager.list_tools()}
+        register_komuta(m)
+        m.komuta_tools = {t.name for t in m._tool_manager.list_tools()} - before
         return m
-    if name == "komuta":  # yönetim: /ordu'ya dahil değil
+    if name == "komuta":  # yalnız yönetim araçları (aynıları /ordu'da yetkiliye görünür)
         m = FastMCP("evren-komuta", instructions=f"{KOMUTA_DESC}. Geri alınamaz işlemler onay ister.", **kw)
         register_komuta(m)
         return m
