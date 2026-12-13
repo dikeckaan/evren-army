@@ -3,7 +3,7 @@
 **EVREN LLM API** (Savunma Sanayiinin Yapay Zeka EVREN'i, `evren.ssyz.org.tr`) üzerine kurulu iki parçalı bir sistem:
 
 1. **Router LLM**: OpenAI ve Anthropic uyumlu bir geçit. Gelen isteğe bakar, görev türüne ve zorluğuna göre EVREN filosundaki en uygun modeli seçer. Model doluysa yedeğe geçer.
-2. **MCP ordusu**: Claude Code, Codex, Claude Desktop, Cursor gibi MCP destekleyen istemcilere 6 birlikte toplam 22 araç sunar. Bu araçlarla akıl yürütme, görüntü/video/OCR, ses, kalıcı hafıza (RAG), içerik güvenliği ve tipli karar işleri yapılır.
+2. **MCP ordusu**: Claude Code, Codex, Claude Desktop, Cursor gibi MCP destekleyen istemcilere 11 birlikte toplam 77 araç sunar. Bu araçlarla akıl yürütme, görüntü/video/OCR, ses, kalıcı hafıza (RAG), içerik güvenliği ve tipli karar işleri yapılır.
 
 Bütün modeller yurt içindeki bare-metal H200 kümesinde çalışır. EVREN API anahtarı yalnızca sunucuda tutulur. Her kişi, Tailscale üzerinden açılan yönetim panelinde üretilen **kendi token'ı** ile bağlanır. Yetkiler, limitler ve kullanım kişi bazında tutulur.
 
@@ -336,7 +336,7 @@ evren_army/
   auth.py          kişiler, token özetleri, izinler, kullanım ve denetim kaydı (SQLite)
   panel.py/.html   Tailscale arkasındaki yönetim paneli
   mcp/common.py    router istemcisi, medya yükleme, dosya güvenliği
-  mcp/squads.py    6 birlik, 22 araç
+  mcp/squads.py    11 birlik, 77 araç
   mcp/run.py       stdio ya da HTTP (tek uygulamada /<birlik>/mcp + bearer)
 tests/test_policy.py
 ```

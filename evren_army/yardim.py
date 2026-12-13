@@ -11,6 +11,7 @@ sistem talimatı ekler. Talimatın içinde şunlar var:
 from __future__ import annotations
 
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -91,27 +92,52 @@ def _readme() -> str:
         return "(README bulunamadı)"
     host_r = PUBLIC_ROUTER.split("://", 1)[-1]
     host_m = PUBLIC_MCP.split("://", 1)[-1]
+    sq, tl = live_counts()
+    if sq:  # README'de elle yazılmış sayılar eskiyse canlı sayılarla değiştir
+        t = COUNT_RE.sub(lambda m: f"{sq} birlik{m.group(1)}{tl} araç", t)
     return (t.replace("evren-router.<alan-adın>", host_r).replace("evren-mcp.<alan-adın>", host_m)
              .replace("evren-router.example.com", host_r).replace("evren-mcp.example.com", host_m))
 
 
-def _catalog() -> str:
-    """Çalışan koddan MCP araç kataloğu: birlik → araç adı ve ilk açıklama satırı."""
+# "6 birlik, 22 araç", "6 birlikte toplam 22 araç", "11 birlik ve 77 araç" gibi ifadeler
+COUNT_RE = re.compile(r"\b\d+ birlik((?:te)?(?:,| ve)? (?:toplam )?)\d+ araç")
+
+
+@lru_cache(maxsize=1)
+def live_squads() -> dict:
+    """Çalışan koddan birlik → (açıklama, araçlar). Tek kaynak: SQUADS."""
     try:
         from mcp.server.fastmcp import FastMCP
         from .mcp.squads import SQUADS
-    except Exception as e:  # router imajında mcp yoksa
-        return f"(araç kataloğu üretilemedi: {e})"
-    lines = [f"## MCP araç kataloğu (canlı)\nTüm birlikler tek uçta: {PUBLIC_MCP}/ordu/mcp ; "
-             f"tek birlik: {PUBLIC_MCP}/<birlik>/mcp"]
+    except Exception:  # router imajında mcp yoksa
+        return {}
+    out = {}
     for name, (desc, reg) in SQUADS.items():
         m = FastMCP(name)
         try:
             reg(m)
-            tools = m._tool_manager.list_tools()
+            out[name] = (desc, m._tool_manager.list_tools())
         except Exception:
-            tools = []
-        lines.append(f"\n### {name}: {desc}")
+            out[name] = (desc, [])
+    return out
+
+
+def live_counts() -> tuple[int, int]:
+    sq = live_squads()
+    return len(sq), sum(len(t) for _, t in sq.values())
+
+
+def _catalog() -> str:
+    """Çalışan koddan MCP araç kataloğu: birlik → araç adı ve ilk açıklama satırı."""
+    sq = live_squads()
+    if not sq:
+        return "(araç kataloğu üretilemedi)"
+    n_sq, n_tl = live_counts()
+    lines = [f"## MCP araç kataloğu (canlı, koddan üretildi: {n_sq} birlik, {n_tl} araç)\n"
+             f"Sayı ve araç adları için TEK DOĞRU KAYNAK bu bölümdür; başka yerde farklı sayı görürsen bunu esas al.\n"
+             f"Tüm birlikler tek uçta: {PUBLIC_MCP}/ordu/mcp ; tek birlik: {PUBLIC_MCP}/<birlik>/mcp"]
+    for name, (desc, tools) in sq.items():
+        lines.append(f"\n### {name} ({len(tools)} araç): {desc}")
         for t in tools:
             d = " ".join((t.description or "").split())
             params = ", ".join(t.parameters.get("properties", {}).keys())

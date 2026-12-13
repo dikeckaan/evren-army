@@ -169,5 +169,19 @@ check("dosya: kendi çıktısı okunur", _can("out/u7/r.md", "u7"))
 check("dosya: başkasının çıktısı okunamaz", not _can("out/u8/r.md", "u7"))
 check("dosya: yönetici veritabanını da okuyamaz", not _can("army.db", ""))
 
+# --- yardım masası ve README güncel mi (kod tek kaynak)
+import re as _re  # noqa: E402
+_sq = yardim.live_squads()
+_n_sq, _n_tl = yardim.live_counts()
+_readme_txt = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+_counts = {(int(a), int(b)) for a, b in _re.findall(r"\b(\d+) birlik(?:te)?(?:,| ve)? (?:toplam )?(\d+) araç", _readme_txt)}
+check(f"README sayıları canlı ({_n_sq} birlik, {_n_tl} araç): {sorted(_counts)}", _counts == {(_n_sq, _n_tl)})
+_missing = [t.name for _, ts in _sq.values() for t in ts if f"`{t.name}`" not in _readme_txt]
+check(f"README her aracı listeliyor (eksik: {_missing})", not _missing)
+check("yardım: README'deki eski sayı ezilir",
+      yardim.COUNT_RE.sub(lambda m: f"{_n_sq} birlik{m.group(1)}{_n_tl} araç", "6 birlikte toplam 22 araç")
+      == f"{_n_sq} birlikte toplam {_n_tl} araç")
+check("yardım: katalog canlı sayıyı söylüyor", f"{_n_sq} birlik, {_n_tl} araç" in yardim._catalog())
+
 sys.exit(0 if ok else 1)
 
