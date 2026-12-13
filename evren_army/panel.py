@@ -115,3 +115,25 @@ async def usage(days: int = 14):
 @app.get("/api/audit")
 async def audit():
     return auth.audit_log()
+
+
+@app.get("/api/settings")
+async def settings():
+    from . import mood
+    return auth.get_settings() | {"default_reply": mood.REPLY, "env_enabled": mood.ENABLED}
+
+
+@app.put("/api/settings")
+async def put_settings(request: Request):
+    return auth.set_settings(request.state.actor, await request.json())
+
+
+@app.get("/api/mood")
+async def mood_events():
+    return auth.mood_events()
+
+
+@app.post("/api/users/{uid}/reset-kindness")
+async def reset_kindness(uid: int, request: Request):
+    auth.reset_kindness(request.state.actor, uid)
+    return {"ok": True}

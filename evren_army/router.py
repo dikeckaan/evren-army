@@ -19,7 +19,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import auth as army_auth, config, policy
+from . import auth as army_auth, config, mood, policy
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("router")
@@ -260,6 +260,31 @@ def profile_for(request: Request, model: str) -> str | None:
 MODEL_FIELD = re.compile(rb'name="model"\r\n\r\n([^\r]+)')
 
 
+async def mood_gate(request: Request, path: str, body: dict):
+    """Üslup ölçümü + küfürbazlara hazır cevap. None dönerse istek normal devam eder."""
+    who = request.state.who
+    if not mood.ENABLED or who.admin or who.mood_exempt:
+        return None
+    st = await asyncio.to_thread(army_auth.get_settings)
+    if st["mood_measure"] != "1" and st["mood_block"] != "1":
+        return None
+    text = mood.human_text(body)
+    if len(text) < 2:
+        return None
+    m = await mood.measure(text, call_systemone)
+    pen = mood.penalty(m)
+    block = st["mood_block"] == "1" and mood.should_block(m, who.kindness)
+    if st["mood_measure"] == "1" or block:
+        await asyncio.to_thread(army_auth.record_mood, who.id, m, pen, block, text)
+    if not block:
+        return None
+    log.info("mood block user=%s m=%s", who.name, m)
+    reply = st.get("mood_reply") or mood.REPLY
+    data, ctype = mood.canned(path, bool(body.get("stream")), reply)
+    return Response(data, status_code=200, media_type=ctype,
+                    headers={"X-Router-Model": mood.MODEL_NAME, "X-Router-Reason": "mood-guard"})
+
+
 def requested_model(raw: bytes, ctype: str, body) -> str | None:
     if isinstance(body, dict):
         return body.get("model")
@@ -338,6 +363,9 @@ async def _proxy(request: Request, upstream_path: str):
     if model and model not in config.VIRTUAL_MODELS and not who.model_ok(model):
         return err(403, "army_model_forbidden", f"'{model}' modeline yetkin yok")
     if isinstance(body, dict) and upstream_path.rstrip("/") in ROUTABLE:
+        blocked = await mood_gate(request, upstream_path.rstrip("/"), body)
+        if blocked is not None:
+            return blocked
         prof = profile_for(request, model or "")
         if prof:
             plan = await policy.make_plan(body, upstream_path, prof, call_systemone)

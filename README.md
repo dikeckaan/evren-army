@@ -158,6 +158,15 @@ Panelde yapabileceklerin:
 - EVREN kota durumu
 - denetim kaydı
 
+### Üslup muhafızı (nezaket puanı)
+
+Router, her insan mesajının üslubunu ölçer: küfür, hakaret ve öfke. Ölçüm `laya` ile yapılır, yanında Türkçe/İngilizce küfür sözlüğü de çalışır (laya'ya ulaşılamazsa yalnızca sözlük kullanılır). Araç sonuçları ve `<system-reminder>` blokları değerlendirilmez; yalnızca kişinin kendi yazdığı son mesaja bakılır. Yönetici/servis token'ı muhafızdan muaftır.
+
+- **Nezaket puanı (0-100):** Her kişi için hareketli ortalamayla tutulur. Panelde renkli bir çubukla ve olay sayısıyla gösterilir, "Puanı sıfırla" ile sıfırlanabilir.
+- **Kapıdan çevirme:** Küfür ya da hakaret olasılığı ≥ %60 olan mesajlar EVREN'e hiç gönderilmez. Mesaj öfkeliyse (≥ 1.6/2) ve kişinin puanı 50'nin altındaysa da aynısı yapılır. Bu isteklere token harcamadan hazır cevap döner: **"Siktiriniz gidiniz başımdan."** Cevap OpenAI chat, Anthropic messages ve Responses biçimlerinde verilir; akışlı istekler de desteklenir, model adı `evren-army-muhafiz` olur.
+- **Kapatma:** Panelde iki ayrı anahtar var: "Puanlama açık" ve "Küfürbazları kapıdan çevir". Hazır cevap metni de buradan değiştirilebilir. Kişi bazında "Üslup muhafızından muaf" seçeneği vardır. Tamamen kapatmak için `.env` içine `MOOD_GUARD=off` yaz. Eşikler `MOOD_BLOCK_*` değişkenleriyle ayarlanır.
+- Yalnızca işaretlenen mesajların ilk 160 karakteri olay kaydında saklanır. Kullanıcılarına bu ölçümün yapıldığını söylemen iyi olur.
+
 ## Mac'e bağlama
 
 Önce panelden kendine bir kişi oluştur ve token'ını ortam değişkenine koy (`~/.zshrc`):
@@ -258,6 +267,7 @@ evren_army/
   config.py        ortam değişkenleri
   policy.py        hibrit yönlendirme: kurallar + laya sınıflandırıcı + yedek sıraları
   router.py        FastAPI geçidi (yönlendirme, yedekleme, akış, şeffaf proxy, kişi yetkisi)
+  mood.py          üslup ölçümü, küfür sözlüğü, hazır cevaplar (3 API biçimi)
   auth.py          kişiler, token özetleri, izinler, kullanım ve denetim kaydı (SQLite)
   panel.py/.html   Tailscale arkasındaki yönetim paneli
   mcp/common.py    router istemcisi, medya yükleme, dosya güvenliği

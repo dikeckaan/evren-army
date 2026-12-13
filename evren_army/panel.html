@@ -60,13 +60,26 @@ svg text{fill:var(--muted);font-size:10px;font-family:var(--font)}
   <section>
     <h2>Kişiler ve tokenlar <span class="sp"></span><button class="pri" onclick="openCreate()">+ Yeni kişi</button></h2>
     <div class="scroll"><table id="users"><thead><tr>
-      <th>Kişi</th><th>Durum</th><th>Token</th><th>Profil tavanı</th><th>Birlikler</th><th>Modeller</th><th>Bugün</th><th>Son kullanım</th><th></th>
+      <th>Kişi</th><th>Durum</th><th>Nezaket</th><th>Token</th><th>Profil tavanı</th><th>Birlikler</th><th>Modeller</th><th>Bugün</th><th>Son kullanım</th><th></th>
     </tr></thead><tbody></tbody></table></div>
   </section>
 
   <section>
     <h2>Kullanım (son 14 gün, token)</h2>
     <div class="body"><div id="chart"></div><div class="legend" id="legend"></div></div>
+  </section>
+
+  <section>
+    <h2>Üslup muhafızı <span class="muted" style="font-weight:400">kişilerin prompt üslubunu puanlar, küfürbaz/saldırgan isteklere hazır cevap verir</span></h2>
+    <div class="body" style="display:grid;gap:12px">
+      <div class="chips">
+        <label class="chip"><input type="checkbox" id="s_measure" onchange="saveSettings()"> Puanlama açık</label>
+        <label class="chip"><input type="checkbox" id="s_block" onchange="saveSettings()"> Küfürbazları kapıdan çevir</label>
+        <span id="s_env" class="tag" style="display:none">.env içinde MOOD_GUARD=off: tamamen kapalı</span>
+      </div>
+      <div class="grid2"><div><label>Hazır cevap (boşsa varsayılan)</label><input id="s_reply" onchange="saveSettings()"></div></div>
+      <div class="scroll"><table id="mood"><thead><tr><th>Zaman</th><th>Kişi</th><th>Küfür</th><th>Hakaret</th><th>Öfke</th><th>Sonuç</th><th>Mesaj</th></tr></thead><tbody></tbody></table></div>
+    </div>
   </section>
 
   <div class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(380px,1fr))">
@@ -92,7 +105,8 @@ svg text{fill:var(--muted);font-size:10px;font-family:var(--font)}
     </div>
     <div><label>MCP birlikleri <span class="muted">(hepsi seçiliyse /ordu da açılır)</span></label><div class="chips" id="f_squads"></div></div>
     <div><label>Modeller <span class="muted">(hiçbiri seçili değilse hepsi serbest)</span></label><div class="chips" id="f_models"></div></div>
-    <div id="f_activeRow" style="display:none"><label class="chip" style="width:max-content"><input type="checkbox" id="f_active"> Aktif</label></div>
+    <div class="chips"><span id="f_activeRow" style="display:none"><label class="chip"><input type="checkbox" id="f_active"> Aktif</label></span>
+      <label class="chip"><input type="checkbox" id="f_exempt"> Üslup muhafızından muaf</label></div>
   </div>
   <div class="ft"><button onclick="dlgUser.close()">Vazgeç</button><button class="pri" id="dlgSave">Kaydet</button></div>
 </form></dialog>
@@ -138,7 +152,28 @@ async function load(){
   renderCards();renderUsers();renderRecent();
   const [usage,audit]=await Promise.all([api('/api/usage?days=14'),api('/api/audit')]);
   renderChart(usage);renderAudit(audit);
+  const [st,ev]=await Promise.all([api('/api/settings'),api('/api/mood')]);
+  $('#s_measure').checked=st.mood_measure==='1';$('#s_block').checked=st.mood_block==='1';
+  if(document.activeElement!==$('#s_reply')){$('#s_reply').value=st.mood_reply||'';$('#s_reply').placeholder=st.default_reply}
+  $('#s_env').style.display=st.env_enabled?'none':'';
+  renderMood(ev);
 }
+function kind(u){
+  if(u.mood_exempt)return '<span class="tag">muaf</span>';
+  const k=Math.round(u.kindness??100),c=k>=75?'var(--ok)':k>=50?'var(--warn)':'var(--bad)';
+  return `<b style="color:${c}">${k}</b><div class="bar"><i style="width:${k}%;background:${c}"></i></div>${u.incidents?`<div class="muted">${u.incidents} olay</div>`:''}`;
+}
+const pct=v=>Math.round((v||0)*100)+'%';
+function renderMood(ev){
+  $('#mood tbody').innerHTML=ev.length?ev.map(e=>`<tr><td class="muted">${tm(e.t)}</td><td>${esc(e.name)}</td><td>${pct(e.profanity)}</td><td>${pct(e.insult)}</td><td>${(e.anger||0).toFixed(1)}/2</td>
+    <td class="${e.blocked?'off':''}">${e.blocked?'kapıdan çevrildi':'puan düştü'}</td><td class="muted">${esc(e.snippet)}</td></tr>`).join('')
+    :'<tr><td colspan="7" class="muted">Olay yok, herkes kibar.</td></tr>';
+}
+async function saveSettings(){
+  await api('/api/settings',{method:'PUT',body:JSON.stringify({mood_measure:$('#s_measure').checked?'1':'0',mood_block:$('#s_block').checked?'1':'0',mood_reply:$('#s_reply').value.trim()})});
+  toast('Muhafız ayarları kaydedildi');
+}
+async function resetKind(id){await api('/api/users/'+id+'/reset-kindness',{method:'POST'});toast('Puan sıfırlandı');load()}
 
 function renderCards(){
   const q=META.quota||{},st=META.stats||{};
@@ -152,12 +187,13 @@ function renderCards(){
 function tags(v,all){if(!v||v==='*')return'<span class="tag">hepsi</span>';return v.split(',').map(x=>`<span class="tag">${esc(x)}</span>`).join('')}
 function renderUsers(){
   const tb=$('#users tbody');
-  if(!USERS.length){tb.innerHTML='<tr><td colspan="9" class="muted" style="padding:22px">Henüz kişi yok. “+ Yeni kişi” ile ilk token’ı oluştur.</td></tr>';return}
+  if(!USERS.length){tb.innerHTML='<tr><td colspan="10" class="muted" style="padding:22px">Henüz kişi yok. “+ Yeni kişi” ile ilk token’ı oluştur.</td></tr>';return}
   tb.innerHTML=USERS.map(u=>{
     const pct=u.daily_tokens?Math.min(100,u.today_tokens/u.daily_tokens*100):0;
     return `<tr>
     <td><b>${esc(u.name)}</b><div class="muted">${esc(u.note)}</div></td>
     <td class="${u.active?'on':'off'}">${u.active?'aktif':'kapalı'}</td>
+    <td>${kind(u)}</td>
     <td><code>${esc(u.token_hint)}</code></td>
     <td>${esc(u.max_profile)}</td>
     <td>${tags(u.allowed_squads)}</td>
@@ -168,6 +204,7 @@ function renderUsers(){
       <button class="sm" onclick="openEdit(${u.id})">Düzenle</button>
       <button class="sm" onclick="toggle(${u.id},${u.active?0:1})">${u.active?'Durdur':'Aç'}</button>
       <button class="sm" onclick="rotate(${u.id})">Yenile</button>
+      ${u.kindness<100||u.incidents?`<button class="sm" onclick="resetKind(${u.id})">Puanı sıfırla</button>`:''}
       <button class="sm danger" onclick="del(${u.id})">Sil</button>
     </td></tr>`}).join('');
 }
@@ -208,7 +245,7 @@ function fillForm(u){
   const sq=!u||u.allowed_squads==='*'?new Set(META.squads):new Set(u.allowed_squads.split(','));
   const md=!u||u.allowed_models==='*'?new Set():new Set(u.allowed_models.split(','));
   chips($('#f_squads'),META.squads,sq,'sq');chips($('#f_models'),META.models,md,'md');
-  $('#f_activeRow').style.display=u?'':'none';$('#f_active').checked=u?!!u.active:true;
+  $('#f_activeRow').style.display=u?'':'none';$('#f_active').checked=u?!!u.active:true;$('#f_exempt').checked=u?!!u.mood_exempt:false;
 }
 function formData(){
   const sq=[...document.querySelectorAll('input[name=sq]:checked')].map(i=>i.value);
@@ -216,7 +253,7 @@ function formData(){
   return {name:$('#f_name').value.trim(),note:$('#f_note').value.trim(),max_profile:$('#f_profile').value,
     daily_tokens:parseInt($('#f_daily').value||'0',10),
     allowed_squads:sq.length===META.squads.length?'*':sq.join(','),allowed_models:md.length?md.join(','):'*',
-    active:$('#f_active').checked?1:0};
+    active:$('#f_active').checked?1:0,mood_exempt:$('#f_exempt').checked?1:0};
 }
 function openCreate(){editing=null;$('#dlgTitle').textContent='Yeni kişi';fillForm(null);dlgUser.showModal()}
 function openEdit(id){editing=USERS.find(u=>u.id===id);$('#dlgTitle').textContent='Düzenle: '+editing.name;fillForm(editing);dlgUser.showModal()}

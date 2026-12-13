@@ -38,6 +38,11 @@ CREATE TABLE IF NOT EXISTS usage (
   requests INTEGER DEFAULT 0, in_tok INTEGER DEFAULT 0, out_tok INTEGER DEFAULT 0,
   PRIMARY KEY (user_id, day, model)
 );
+CREATE TABLE IF NOT EXISTS mood_events (
+  t INTEGER, user_id INTEGER, profanity REAL, insult REAL, anger REAL, penalty REAL,
+  blocked INTEGER, source TEXT, snippet TEXT
+);
+CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS audit (
   t INTEGER, actor TEXT, action TEXT, target TEXT, detail TEXT
 );
@@ -52,6 +57,11 @@ def db() -> sqlite3.Connection:
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript(SCHEMA)
+        cols = {r[1] for r in c.execute("PRAGMA table_info(users)")}
+        for col, ddl in (("kindness", "REAL DEFAULT 100"), ("incidents", "INTEGER DEFAULT 0"),
+                         ("mood_exempt", "INTEGER DEFAULT 0")):
+            if col not in cols:
+                c.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
         _local.c = c
     return c
 
@@ -69,6 +79,8 @@ class Principal:
     allowed_models: set[str] | None = None   # None = all
     allowed_squads: set[str] | None = None
     daily_tokens: int = 0
+    kindness: float = 100.0
+    mood_exempt: bool = False
 
     def model_ok(self, model: str) -> bool:
         return self.allowed_models is None or model in self.allowed_models
@@ -111,7 +123,8 @@ def authenticate(token: str) -> Principal | None:
         db().execute("UPDATE users SET last_used_at=? WHERE id=?", (now, row["id"]))
     return Principal(id=row["id"], name=row["name"], max_profile=row["max_profile"],
                      allowed_models=_csv(row["allowed_models"]), allowed_squads=_csv(row["allowed_squads"]),
-                     daily_tokens=row["daily_tokens"] or 0)
+                     daily_tokens=row["daily_tokens"] or 0, kindness=row["kindness"] if row["kindness"] is not None else 100.0,
+                     mood_exempt=bool(row["mood_exempt"]))
 
 
 def token_from_headers(headers) -> str:
@@ -161,7 +174,7 @@ def rotate_token(actor: str, uid: int) -> str:
     return tok
 
 
-EDITABLE = {"note", "active", "max_profile", "allowed_models", "allowed_squads", "daily_tokens"}
+EDITABLE = {"note", "active", "max_profile", "allowed_models", "allowed_squads", "daily_tokens", "mood_exempt"}
 
 
 def update_user(actor: str, uid: int, fields: dict) -> dict:
@@ -215,3 +228,47 @@ def usage_series(days: int = 14) -> list[dict]:
 
 def audit_log(limit: int = 50) -> list[dict]:
     return [dict(r) for r in db().execute("SELECT * FROM audit ORDER BY t DESC LIMIT ?", (limit,))]
+
+
+# ------------------------------------------------------------------ settings & mood
+
+SETTING_DEFAULTS = {"mood_measure": "1", "mood_block": "1", "mood_reply": ""}
+
+
+def get_settings() -> dict:
+    d = dict(SETTING_DEFAULTS)
+    d.update({r["k"]: r["v"] for r in db().execute("SELECT k, v FROM settings")})
+    return d
+
+
+def set_settings(actor: str, values: dict) -> dict:
+    for k, v in values.items():
+        if k in SETTING_DEFAULTS:
+            db().execute("INSERT INTO settings(k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, str(v)))
+    audit(actor, "settings", "mood", str({k: v for k, v in values.items() if k in SETTING_DEFAULTS}))
+    return get_settings()
+
+
+def record_mood(user_id: int, m: dict, pen: float, blocked: bool, text: str) -> float:
+    """Updates the person's kindness score (EMA, 0..100) and returns the new value."""
+    row = db().execute("SELECT kindness FROM users WHERE id=?", (user_id,)).fetchone()
+    old = row["kindness"] if row and row["kindness"] is not None else 100.0
+    new = round(0.85 * old + 0.15 * (100 - pen), 2)
+    flagged = blocked or pen >= 25
+    db().execute("UPDATE users SET kindness=?, incidents=incidents+? WHERE id=?", (new, 1 if flagged else 0, user_id))
+    if flagged:
+        db().execute("INSERT INTO mood_events VALUES (?,?,?,?,?,?,?,?,?)",
+                     (int(time.time()), user_id, m["profanity"], m["insult"], m["anger"], pen, int(blocked),
+                      m.get("source", ""), text[:160]))
+    return new
+
+
+def mood_events(limit: int = 50) -> list[dict]:
+    return [dict(r) for r in db().execute(
+        "SELECT e.*, COALESCE(u.name, '#'||e.user_id) AS name FROM mood_events e "
+        "LEFT JOIN users u ON u.id=e.user_id ORDER BY e.t DESC LIMIT ?", (limit,))]
+
+
+def reset_kindness(actor: str, uid: int) -> None:
+    db().execute("UPDATE users SET kindness=100, incidents=0 WHERE id=?", (uid,))
+    audit(actor, "reset_kindness", get_user(uid)["name"])
