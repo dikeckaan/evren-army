@@ -1,5 +1,6 @@
-"""Admin panel: manage per-person tokens. Served only on the tailnet via `tailscale serve`,
-which injects Tailscale-User-Login; only logins in PANEL_ADMINS are allowed."""
+"""Admin panel: manage per-person tokens. Served on the tailnet via `tailscale serve`, which
+injects Tailscale-User-Login, and optionally behind Cloudflare Access (tunnel), whose signed
+Cf-Access-Jwt-Assertion is verified. Only identities in PANEL_ADMINS are allowed."""
 from __future__ import annotations
 
 import asyncio
@@ -28,13 +29,51 @@ KNOWN_MODELS = ["glm-5.3", "deepseek-v4.1-flash", "qwen3.8-flash-next", "gemma-4
 app = FastAPI(title="EVREN Ordusu Paneli", docs_url=None, redoc_url=None, openapi_url=None)
 
 
+def _load_cf_access() -> dict:
+    """Cloudflare Access settings: env CF_ACCESS_TEAM_DOMAIN/CF_ACCESS_AUD, else /data/cf_access.json."""
+    team, aud = os.environ.get("CF_ACCESS_TEAM_DOMAIN", ""), os.environ.get("CF_ACCESS_AUD", "")
+    if not (team and aud):
+        try:
+            import json
+            d = json.loads(Path("/data/cf_access.json").read_text())
+            team, aud = d.get("team_domain", ""), d.get("aud", "")
+        except (OSError, ValueError):
+            pass
+    return {"team": team, "aud": aud}
+
+
+CF_ACCESS = _load_cf_access()
+_jwks = None
+
+
+def _cf_access_email(token: str) -> str:
+    """Verify a Cloudflare Access JWT (signature, audience, issuer, expiry); return its email or ''."""
+    global _jwks
+    if not (token and CF_ACCESS["team"] and CF_ACCESS["aud"]):
+        return ""
+    import jwt
+    if _jwks is None:
+        _jwks = jwt.PyJWKClient(f"https://{CF_ACCESS['team']}/cdn-cgi/access/certs", cache_keys=True, lifespan=3600)
+    try:
+        key = _jwks.get_signing_key_from_jwt(token).key
+        claims = jwt.decode(token, key, algorithms=["RS256"], audience=CF_ACCESS["aud"],
+                            issuer=f"https://{CF_ACCESS['team']}", options={"require": ["exp", "iat", "aud", "iss"]})
+    except Exception:
+        return ""
+    return str(claims.get("email", "")).lower()
+
+
 @app.middleware("http")
 async def tailnet_admin_only(request: Request, call_next):
     if request.url.path == "/health":
         return await call_next(request)
-    login = request.headers.get("tailscale-user-login", "").lower()
+    if request.headers.get("cf-connecting-ip") or request.headers.get("cf-access-jwt-assertion"):
+        # Came through the Cloudflare tunnel: trust only a verified Access JWT, never Tailscale headers.
+        login = await asyncio.to_thread(_cf_access_email, request.headers.get("cf-access-jwt-assertion", ""))
+    else:
+        login = request.headers.get("tailscale-user-login", "").lower()
     if not login or login not in ADMINS:
-        return JSONResponse({"error": "Bu panel yalnız tailnet'teki yöneticilere açık", "login": login or None}, 403)
+        return JSONResponse({"error": "Bu panel yalnız yöneticilere açık (Tailscale veya Cloudflare Access)", "login": login or None}, 403)
     if request.method not in ("GET", "HEAD") and request.headers.get("x-panel") != "1":
         return JSONResponse({"error": "csrf"}, 403)
     request.state.actor = login
