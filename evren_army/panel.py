@@ -1,6 +1,7 @@
 """Admin panel: manage per-person tokens. Served on the tailnet via `tailscale serve`, which
 injects Tailscale-User-Login, and optionally behind Cloudflare Access (tunnel), whose signed
-Cf-Access-Jwt-Assertion is verified. Only identities in PANEL_ADMINS are allowed."""
+Cf-Access-Jwt-Assertion is verified. Tailscale logins must be in PANEL_ADMINS; on the Access
+path the Access policy (owner + Pocket ID group app-evren) decides who gets in."""
 from __future__ import annotations
 
 import asyncio
@@ -69,10 +70,14 @@ async def tailnet_admin_only(request: Request, call_next):
         return await call_next(request)
     if request.headers.get("cf-connecting-ip") or request.headers.get("cf-access-jwt-assertion"):
         # Came through the Cloudflare tunnel: trust only a verified Access JWT, never Tailscale headers.
+        # Access policies decide who may open this app (owner + the Pocket ID group app-evren), so a
+        # valid token for this app's audience is the authorization; PANEL_ADMINS is not consulted here.
         login = await asyncio.to_thread(_cf_access_email, request.headers.get("cf-access-jwt-assertion", ""))
+        allowed = bool(login)
     else:
         login = request.headers.get("tailscale-user-login", "").lower()
-    if not login or login not in ADMINS:
+        allowed = bool(login) and login in ADMINS
+    if not allowed:
         return JSONResponse({"error": "Bu panel yalnız yöneticilere açık (Tailscale veya Cloudflare Access)", "login": login or None}, 403)
     if request.method not in ("GET", "HEAD") and request.headers.get("x-panel") != "1":
         return JSONResponse({"error": "csrf"}, 403)

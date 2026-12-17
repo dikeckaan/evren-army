@@ -1,0 +1,71 @@
+# Coolify (Application, build pack: Docker Compose) için üretim tanımı.
+# Gizli değerler Coolify ortam değişkenlerinden gelir. Yerel kurulum için docker-compose.yml kullanın.
+x-env: &env
+  EVREN_BASE_URL: ${EVREN_BASE_URL}
+  EVREN_API_KEY: ${EVREN_API_KEY}
+  EVREN_ARMY_SECRET: ${EVREN_ARMY_SECRET}
+  ARMY_TOKEN: ${ARMY_TOKEN}
+  YOUTUBE_API_KEY: ${YOUTUBE_API_KEY}
+  PANEL_ADMINS: ${PANEL_ADMINS}
+  PUBLIC_MCP_URL: ${PUBLIC_MCP_URL}
+  PUBLIC_ROUTER_URL: ${PUBLIC_ROUTER_URL}
+  ROUTER_DEFAULT_PROFILE: ${ROUTER_DEFAULT_PROFILE}
+services:
+  router:
+    build: .
+    command: uvicorn evren_army.router:app --host 0.0.0.0 --port 8790 --proxy-headers
+    environment:
+      <<: *env
+    volumes:
+      - /home/ubuntu/evren-army/data:/data
+    ports:
+      - 127.0.0.1:8790:8790
+    networks:
+      edge:
+        aliases: [router, evren-router]
+      admin:
+        aliases: [router, evren-router]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8790/health')"]
+      interval: 30s
+  mcp:
+    build: .
+    command: python -m evren_army.mcp.run --http --port 8791
+    environment:
+      <<: *env
+      ROUTER_URL: http://router:8790/v1
+      HOST_DATA_DIR: /home/ubuntu/evren-army/data
+    volumes:
+      - /home/ubuntu/evren-army/data:/data
+    ports:
+      - 127.0.0.1:8791:8791
+    networks:
+      edge:
+        aliases: [mcp, evren-mcp]
+    depends_on: [router]
+    restart: unless-stopped
+  panel:
+    build: .
+    command: uvicorn evren_army.panel:app --host 0.0.0.0 --port 8792
+    environment:
+      <<: *env
+      ROUTER_URL: http://router:8790/v1
+    volumes:
+      - /home/ubuntu/evren-army/data:/data
+    ports:
+      - 127.0.0.1:8792:8792
+    networks:
+      admin:
+        aliases: [panel, evren-panel]
+    depends_on: [router]
+    restart: unless-stopped
+
+# MCP konteyneri (kullanıcı girdisi işleyen araçlar) panele ağ üzerinden ulaşamasın.
+networks:
+  edge:
+    name: evren-army_edge
+    external: true
+  admin:
+    name: evren-army_admin
+    external: true
